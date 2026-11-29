@@ -8,6 +8,7 @@ import { t } from '@/shared/lib/motion'
 import { useJobs, isActive } from '@/entities/job/model'
 import { isElectron } from '@/shared/api'
 import { openSettings, useSettingsUi } from '@/widgets/SettingsModal'
+import { SidebarSpotify } from '@/features/accounts/spotify'
 
 /** 36px draggable title bar. Windows draws its own caption buttons on the right. */
 export function TitleBar() {
@@ -35,7 +36,7 @@ export function Sidebar() {
   const active = useActivePage()
   const jobs = useJobs()
   const activeCount = jobs.filter(isActive).length
-  const settingsOpen = useSettingsUi().open
+  const { open: settingsOpen, section: settingsSection } = useSettingsUi()
 
   return (
     <nav aria-label="Main" className="glass-deep relative flex w-[176px] shrink-0 flex-col border-r border-line bg-sidebar/70 px-3 pb-3 pt-3">
@@ -60,8 +61,9 @@ export function Sidebar() {
         />
         <SidebarItem id="history" label="History" icon={<History size={16} strokeWidth={1.5} />} active={active === 'history'} />
       </div>
-      <div className="mt-auto flex flex-col">
-        <SidebarItem id="settings" label="Settings" icon={<Settings size={16} strokeWidth={1.5} />} active={settingsOpen} onClick={() => openSettings()} />
+      <div className="mt-auto flex flex-col gap-0.5">
+        <SidebarSpotify onOpen={() => openSettings('accounts')} active={settingsOpen && settingsSection === 'accounts'} />
+        <SidebarItem id="settings" label="Settings" icon={<Settings size={16} strokeWidth={1.5} />} active={settingsOpen && settingsSection !== 'accounts'} onClick={() => openSettings()} />
       </div>
     </nav>
   )

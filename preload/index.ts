@@ -64,6 +64,32 @@ const api: StashApi = {
     list: () => ipcRenderer.invoke(IPC.libraryList),
     openExternal: (id) => ipcRenderer.invoke(IPC.libraryOpenExternal, id)
   },
+  stream: {
+    readPlaylist: (url) => ipcRenderer.invoke(IPC.streamRead, url),
+    match: (song, exclude) => ipcRenderer.invoke(IPC.streamMatch, song, exclude ?? []),
+    prepare: (refs, priority) => ipcRenderer.invoke(IPC.streamPrepare, refs, priority),
+    setActive: (refs) => ipcRenderer.invoke(IPC.streamActive, refs),
+    readiness: (refs) => ipcRenderer.invoke(IPC.streamReadiness, refs),
+    onStatus: (cb) => {
+      const fn = (_e: Electron.IpcRendererEvent, batch: unknown) => {
+        if (Array.isArray(batch)) cb(batch as never)
+      }
+      ipcRenderer.on('stream:status', fn)
+      return () => ipcRenderer.removeListener('stream:status', fn)
+    },
+    configure: (c) => ipcRenderer.invoke(IPC.streamConfigure, c),
+    cacheUsage: () => ipcRenderer.invoke(IPC.streamCacheUsage),
+    clearCache: () => ipcRenderer.invoke(IPC.streamClearCache),
+    stats: () => ipcRenderer.invoke(IPC.streamStats),
+    why: (ref) => ipcRenderer.invoke(IPC.streamWhy, ref)
+  },
+  spotify: {
+    status: () => ipcRenderer.invoke(IPC.spotifyStatus),
+    connect: (clientId) => ipcRenderer.invoke(IPC.spotifyConnect, clientId),
+    cancel: () => ipcRenderer.invoke(IPC.spotifyCancel),
+    disconnect: () => ipcRenderer.invoke(IPC.spotifyDisconnect),
+    playlists: () => ipcRenderer.invoke(IPC.spotifyPlaylists)
+  },
 
   lab: {
     pickFile: () => ipcRenderer.invoke(IPC.labPick),

@@ -2,7 +2,7 @@ import { memo, useEffect, useRef, useState } from 'react'
 import { AnimatePresence, MotionConfig, motion } from 'motion/react'
 import { createStore, useStore } from '@/shared/lib/store'
 import { prepareAmbientArt, type AmbientArt, type AmbientVariant } from '@/shared/lib/palette'
-import { THEMES, type ThemeId } from '@/entities/settings/themes'
+import { THEMES, type ThemeDef } from '@/entities/settings/themes'
 import { AtmosphereLight, atmosphereColors } from './AtmosphereLight'
 import type { BackdropStyle } from '@/entities/settings/model'
 
@@ -66,7 +66,7 @@ export const AmbientBackdrop = memo(
     src,
     style,
     live,
-    theme = 'default',
+    theme = THEMES.default,
     intensity,
     orbit = true,
     stage = false
@@ -75,7 +75,7 @@ export const AmbientBackdrop = memo(
     style: BackdropStyle
     live?: LiveBackdrop
     /** The theme is the room; the artwork supplies the light. */
-    theme?: ThemeId
+    theme?: ThemeDef
     /** 0–100. At the theme's default: the designed look. Lower fades the artwork; higher opens the light up. */
     intensity?: number
     /** The light slowly orbits behind the app (Settings → Moving background). */
@@ -83,7 +83,7 @@ export const AmbientBackdrop = memo(
     /** Now Playing: the cover's light at full strength, only darkened at the edges. */
     stage?: boolean
   }) {
-    const treatment = THEMES[theme].ambient
+    const treatment = theme.ambient
     const variant = treatment.variant
     const level = intensity ?? treatment.defaultIntensity
     // Up to two scenes: the one fading in on top, and the previous one under it.

@@ -8,6 +8,8 @@ import { protocol } from 'electron'
 import { handleThumbScheme, thumbSchemePrivileges } from './services/jobs/thumbs'
 import { handleMediaScheme, mediaSchemePrivileges } from './services/library/library'
 import { registerLibraryIpc } from './ipc/library.ipc'
+import { registerStreamIpc } from './ipc/stream.ipc'
+import { clearSessionBuffer, handleStreamScheme, streamSchemePrivileges } from './services/stream/engine'
 import { registerLabIpc } from './ipc/lab.ipc'
 import { savedAppearance } from './lib/appearance'
 import { carryOverOldName } from './lib/rename'
@@ -58,7 +60,7 @@ function createWindow(): void {
 }
 
 // Private schemes for saved thumbnails and in-app playback. Must be registered before ready.
-protocol.registerSchemesAsPrivileged([thumbSchemePrivileges, mediaSchemePrivileges])
+protocol.registerSchemesAsPrivileged([thumbSchemePrivileges, mediaSchemePrivileges, streamSchemePrivileges])
 
 // Before the single-instance lock: it lives in the data folder this may move.
 carryOverOldName()
@@ -69,12 +71,14 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(async () => {
     handleThumbScheme()
     handleMediaScheme()
+    handleStreamScheme()
     registerSystemIpc()
     // Updates are extras: a failure here must never stop the window from opening.
     await registerUpdatesIpc().catch((e) => console.warn('updates unavailable', e))
     registerMediaIpc()
     await registerJobsIpc() // loads saved jobs before the window asks for them
     registerLibraryIpc()
+    registerStreamIpc()
     allowOnlyWhatTheAppUses()
     registerLabIpc()
     createWindow()
@@ -82,6 +86,8 @@ if (!app.requestSingleInstanceLock()) {
       if (BrowserWindow.getAllWindows().length === 0) createWindow()
     })
   })
+  // The session playback buffer is temporary: gone when Stash closes.
+  app.on('will-quit', () => clearSessionBuffer())
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') app.quit()
   })

@@ -10,7 +10,11 @@ export interface PlayerState {
   current?: LibraryItem
   /** The list "Next" and "Previous" move through (the Music list when you pressed play). */
   queue: LibraryItem[]
+  /** What that list is called (shown in Now Playing's list panel): "Music", a playlist's name… */
+  queueName?: string
   playing: boolean
+  /** Waiting for audio (a streamed song being fetched, or buffering). */
+  loading: boolean
   time: number
   duration: number
   volume: number
@@ -37,7 +41,7 @@ const savedVol = (() => {
   }
 })()
 
-export const playerStore = createStore<PlayerState>({ queue: [], playing: false, time: 0, duration: 0, error: false, ...savedVol })
+export const playerStore = createStore<PlayerState>({ queue: [], playing: false, loading: false, time: 0, duration: 0, error: false, ...savedVol })
 export const usePlayer = () => useStore(playerStore)
 
 const audio = new Audio()
@@ -58,6 +62,16 @@ audio.addEventListener('pause', () => {
   if (liveStore.get().mode === 'music') liveStore.set({ mode: 'none' })
 })
 audio.addEventListener('timeupdate', () => set({ time: audio.currentTime }))
+// Loading: from asking for a song until it can actually play (or fails).
+audio.addEventListener('loadstart', () => audio.src && set({ loading: true }))
+// Development: how long from asking for a song to hearing it.
+let askedAt = 0
+audio.addEventListener('playing', () => {
+  if (askedAt && import.meta.env.DEV) console.log(`[playback] started in ${Math.round(performance.now() - askedAt)}ms`)
+  askedAt = 0
+})
+audio.addEventListener('waiting', () => set({ loading: true }))
+for (const ev of ['canplay', 'playing', 'error', 'emptied']) audio.addEventListener(ev, () => playerStore.get().loading && set({ loading: false }))
 audio.addEventListener('durationchange', () => set({ duration: isFinite(audio.duration) ? audio.duration : 0 }))
 audio.addEventListener('error', () => set({ error: true, playing: false }))
 audio.addEventListener('ended', () => {
@@ -109,15 +123,21 @@ export function setOnMusicStart(fn: (() => void) | undefined): void {
 }
 
 export const player = {
-  play(track: LibraryItem, queue?: LibraryItem[]) {
+  play(track: LibraryItem, queue?: LibraryItem[], queueName = 'Music') {
     const s = playerStore.get()
     onMusicStart?.()
     if (s.current?.id === track.id && !s.error) {
+      // Same song from a different list (e.g. a playlist): Next/Previous now follow that list.
+      if (queue) {
+        set({ queue, queueName })
+        rebuildOrder()
+      }
       void audio.play()
       return
     }
+    askedAt = performance.now()
     audio.src = track.mediaUrl
-    set({ current: track, queue: queue ?? s.queue, time: 0, duration: track.durationSec ?? 0, error: false })
+    set({ current: track, queue: queue ?? s.queue, queueName: queue ? queueName : s.queueName, time: 0, duration: track.durationSec ?? 0, error: false })
     if (queue) rebuildOrder() // a new list was chosen
     void audio.play().catch(() => undefined)
   },
@@ -175,10 +195,12 @@ export const player = {
     set({ current: undefined, playing: false, time: 0, duration: 0, error: false })
   },
   /** A track was deleted or moved: stop if it's the one playing. */
+  /** Drops downloaded songs whose files are gone. Streamed songs (ids like "yt:…") aren't files, so they stay. */
   forget(ids: Set<string>) {
     const s = playerStore.get()
-    if (s.current && !ids.has(s.current.id)) player.stop()
-    set({ queue: s.queue.filter((t) => ids.has(t.id)) })
+    const keep = (id: string) => ids.has(id) || id.includes(':')
+    if (s.current && !keep(s.current.id)) player.stop()
+    set({ queue: s.queue.filter((t) => keep(t.id)) })
   }
 }
 

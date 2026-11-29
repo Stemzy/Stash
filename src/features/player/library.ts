@@ -10,7 +10,7 @@ export const libraryStore = createStore<{ items: LibraryItem[]; loaded: boolean 
 export const useLibrary = () => useStore(libraryStore)
 
 /** Which Library tab is showing (kept here so the full player can go back to Music). */
-export const libraryTabStore = createStore<'video' | 'audio'>('video')
+export const libraryTabStore = createStore<'video' | 'audio' | 'playlists'>('video')
 export const useLibraryTab = () => useStore(libraryTabStore)
 
 let inflight: Promise<void> | null = null

@@ -5,7 +5,9 @@
 // these variables, so switching a theme is just rewriting them on <html>.
 // The Default values are exactly the original Graphite tokens.
 
-export type ThemeId = 'default' | 'night' | 'light' | 'pink' | 'ocean'
+export type BuiltinThemeId = 'default' | 'night' | 'light' | 'pink' | 'ocean'
+/** Built-in themes, plus themes made in the Theme maker (`custom:<id>`). */
+export type ThemeId = BuiltinThemeId | `custom:${string}`
 
 /** How the ambient artwork is rendered in this theme (the theme is the room; the artwork is the light). */
 export interface AmbientTreatment {
@@ -33,13 +35,13 @@ export interface ThemeDef {
 }
 
 // The content column's centre sits right of the window's centre (176px sidebar).
-const pool = (rgb: string, inner: number, mid: number, outer: number, bottom: number) =>
+export const pool = (rgb: string, inner: number, mid: number, outer: number, bottom: number) =>
   [
     `radial-gradient(ellipse 60% 55% at 56% 22%, rgb(${rgb} / ${inner}) 0%, rgb(${rgb} / ${mid}) 55%, rgb(${rgb} / ${outer}) 100%)`,
     `linear-gradient(180deg, rgb(${rgb} / 0) 50%, rgb(${rgb} / ${bottom}) 100%)`
   ].join(', ')
 
-export const THEMES: Record<ThemeId, ThemeDef> = {
+export const THEMES: Record<BuiltinThemeId, ThemeDef> = {
   default: {
     id: 'default',
     name: 'Default',
@@ -346,6 +348,6 @@ export const THEMES: Record<ThemeId, ThemeDef> = {
   }
 }
 
-export const THEME_ORDER: ThemeId[] = ['default', 'night', 'light', 'pink', 'ocean']
+export const THEME_ORDER: BuiltinThemeId[] = ['default', 'night', 'light', 'pink', 'ocean']
 
-export const isThemeId = (v: unknown): v is ThemeId => typeof v === 'string' && v in THEMES
+export const isBuiltinThemeId = (v: unknown): v is BuiltinThemeId => typeof v === 'string' && Object.hasOwn(THEMES, v)

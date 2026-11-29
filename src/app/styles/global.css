@@ -292,3 +292,20 @@
   50% { transform: translate(8vw, -12vh) scale(1.4, 0.75) rotate(-8deg); }
   100% { transform: translate(-10vw, 4vh) scale(1, 1.2) rotate(5deg); }
 }
+
+/* ---- Artwork accent --------------------------------------------------------
+   Registered as colours so the accent can glide from one song's colour to the
+   next. The fade is only switched on (data-accent-fade) while that happens. */
+@property --color-accent { syntax: '<color>'; inherits: true; initial-value: #8fa8c8; }
+@property --color-accent-hover { syntax: '<color>'; inherits: true; initial-value: #9db4d1; }
+@property --color-accent-press { syntax: '<color>'; inherits: true; initial-value: #86a0c0; }
+@property --color-selected { syntax: '<color>'; inherits: true; initial-value: rgb(143 168 200 / 0.11); }
+@property --focus-halo { syntax: '<color>'; inherits: true; initial-value: rgb(143 168 200 / 0.12); }
+:root[data-accent-fade] {
+  transition:
+    --color-accent 0.8s var(--ease-out-soft),
+    --color-accent-hover 0.8s var(--ease-out-soft),
+    --color-accent-press 0.8s var(--ease-out-soft),
+    --color-selected 0.8s var(--ease-out-soft),
+    --focus-halo 0.8s var(--ease-out-soft);
+}

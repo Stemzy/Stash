@@ -4,6 +4,7 @@ import { AlertCircle, Maximize2, Pause, Play, SkipBack, SkipForward, Volume1, Vo
 import { nowPlaying } from '@/features/player/NowPlaying'
 import { player, usePlayer } from '@/features/player/model'
 import { Artwork } from '@/entities/media/MediaPreview'
+import { LoadingRing } from '@/features/player/LoadingRing'
 import { cn, formatDuration } from '@/shared/lib/format'
 import { t } from '@/shared/lib/motion'
 import { Scrubber } from '@/shared/ui/Scrubber'
@@ -57,8 +58,9 @@ export function MusicBar() {
                   <SkipBack size={15} strokeWidth={1.75} fill="currentColor" />
                 </BarButton>
                 <button
-                  aria-label={s.playing ? 'Pause' : 'Play'}
-                  title={s.playing ? 'Pause' : 'Play'}
+                  aria-label={s.loading ? 'Loading' : s.playing ? 'Pause' : 'Play'}
+                  aria-busy={s.loading || undefined}
+                  title={s.loading ? 'Getting the song ready…' : s.playing ? 'Pause' : 'Play'}
                   onClick={player.toggle}
                   className={cn(
                     'relative flex size-9 items-center justify-center rounded-full bg-fg text-[var(--color-base)]',
@@ -83,6 +85,7 @@ export function MusicBar() {
                       )}
                     </motion.span>
                   </AnimatePresence>
+                  <LoadingRing show={s.loading} size={36} />
                 </button>
                 <BarButton label="Next" onClick={player.next} disabled={!player.hasNext()}>
                   <SkipForward size={15} strokeWidth={1.75} fill="currentColor" />

@@ -1,10 +1,10 @@
 import { nowPlaying } from '@/features/player/NowPlaying'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { ArrowLeft, AudioLines, Clapperboard, FlaskConical, FolderOpen, Music2, Pause, Play, Search, Trash2 } from 'lucide-react'
+import { ArrowLeft, Clapperboard, FlaskConical, FolderOpen, Music2, Play, Search, Trash2 } from 'lucide-react'
 import type { LibraryItem } from '@shared/types/library'
 import { useLibrary, reloadLibrary, libraryTabStore, useLibraryTab } from '@/features/player/library'
-import { player, usePlayer } from '@/features/player/model'
+import { player, playerStore, usePlayer } from '@/features/player/model'
 import { VideoPlayer } from '@/features/player/VideoPlayer'
 import { jobActions } from '@/entities/job/model'
 import { setPageArtwork } from '@/widgets/AmbientBackdrop'
@@ -12,14 +12,18 @@ import { cn, formatBytes, formatDuration, formatRelative } from '@/shared/lib/fo
 import { navigate, useActivePage } from '@/shared/model/navigation'
 import { fadeUp, t } from '@/shared/lib/motion'
 import { Button, IconButton } from '@/shared/ui/Button'
-import { Badge, EmptyState } from '@/shared/ui/Feedback'
+import { EmptyState } from '@/shared/ui/Feedback'
 import { Page, PageHeader } from '@/shared/ui/Layout'
 import { SegmentedControl } from '@/shared/ui/SegmentedControl'
 import { notify } from '@/shared/ui/toast'
 import { ConfirmDialog } from '@/shared/ui/ConfirmDialog'
 import { labActions } from '@/features/lab/model'
+import { TrackRow } from '@/features/player/TrackRow'
+import { trackFromItem, usePlaylists } from '@/features/playlists/model'
+import { AddToPlaylistButton, LikeButton, useOpenPlaylist } from '@/features/playlists/parts'
+import { PlaylistPage, PlaylistsGrid, PlaylistsToolbar } from '@/features/playlists/PlaylistsTab'
 
-type Tab = 'video' | 'audio'
+type Tab = 'video' | 'audio' | 'playlists'
 
 /** Playing a song from the list opens the full player. */
 function playAndOpen(track: LibraryItem, list: LibraryItem[]) {
@@ -32,8 +36,15 @@ export function LibraryPage() {
   const active = useActivePage()
   const music = usePlayer()
   const tab = useLibraryTab()
-  const setTab = (t: Tab) => libraryTabStore.set(t)
+  // Song rows keep their click handlers between redraws, so they read the current list from here.
+  const latestList = useRef<LibraryItem[]>([])
   const [query, setQuery] = useState('')
+  const setTab = (t: Tab) => {
+    libraryTabStore.set(t)
+    setQuery('')
+  }
+  const { playlists: allPlaylists } = usePlaylists()
+  const openPl = useOpenPlaylist()
   const [watching, setWatching] = useState<LibraryItem | null>(null)
   const [toDelete, setToDelete] = useState<LibraryItem | null>(null)
   const [deleting, setDeleting] = useState(false)
@@ -103,6 +114,15 @@ export function LibraryPage() {
     />
   )
 
+  if (tab === 'playlists' && openPl) {
+    return (
+      <Page>
+        {dialog}
+        <PlaylistPage />
+      </Page>
+    )
+  }
+
   if (watching) {
     return (
       <Page>
@@ -139,7 +159,7 @@ export function LibraryPage() {
   return (
     <Page>
       {dialog}
-      <PageHeader title="Library" subtitle="Everything you've downloaded, ready to play." />
+      <PageHeader title="Library" subtitle={tab === 'playlists' ? 'Your playlists and liked songs.' : "Everything you've downloaded, ready to play."} />
 
       <div className="mb-5 flex items-center justify-between gap-4">
         <SegmentedControl<Tab>
@@ -148,9 +168,13 @@ export function LibraryPage() {
           onChange={setTab}
           options={[
             { value: 'video', label: <TabLabel name="Videos" count={counts.video} /> },
-            { value: 'audio', label: <TabLabel name="Music" count={counts.audio} /> }
+            { value: 'audio', label: <TabLabel name="Music" count={counts.audio} /> },
+            { value: 'playlists', label: <TabLabel name="Playlists" count={allPlaylists.length} /> }
           ]}
         />
+        {tab === 'playlists' ? (
+          <PlaylistsToolbar query={query} onQuery={setQuery} />
+        ) : (
         <div className="flex items-center gap-2">
           {tab === 'audio' && list.length > 0 && (
             <Button variant="primary" icon={<Play size={12} strokeWidth={0} fill="currentColor" />} onClick={() => playAndOpen(list[0]!, list)} className="px-3">
@@ -174,9 +198,12 @@ export function LibraryPage() {
             />
           </label>
         </div>
+        )}
       </div>
 
-      {!loaded ? null : items.filter((i) => i.kind === tab).length === 0 ? (
+      {tab === 'playlists' ? (
+        <PlaylistsGrid query={query} />
+      ) : !loaded ? null : items.filter((i) => i.kind === tab).length === 0 ? (
         <EmptyState
           icon={tab === 'video' ? <Clapperboard size={18} strokeWidth={1.5} /> : <Music2 size={18} strokeWidth={1.5} />}
           title={tab === 'video' ? 'No videos yet' : 'No music yet'}
@@ -248,77 +275,33 @@ export function LibraryPage() {
         <div className="flex flex-col border-t border-line pt-1">
           {list.map((s, idx) => {
             const isCurrent = music.current?.id === s.id
-            const playingThis = isCurrent && music.playing
-            const playToggle = () => (isCurrent ? player.toggle() : playAndOpen(s, list))
+            latestList.current = list
+            const track = trackFromItem(s)
             return (
-              <div
+              <TrackRow
                 key={s.id}
-                onDoubleClick={() => playAndOpen(s, list)}
-                aria-current={isCurrent || undefined}
-                className={cn(
-                  'group/row -mx-3 flex items-center gap-3.5 rounded-sm px-3 py-2.5 transition-colors duration-150',
-                  isCurrent ? 'bg-accent/[0.07]' : 'hover:bg-ink/[0.035]',
-                  // Hairline separators, hidden next to a highlighted row.
-                  'relative after:absolute after:inset-x-3 after:bottom-0 after:h-px after:bg-line after:transition-opacity after:duration-150 last:after:opacity-0',
-                  'hover:after:opacity-0 [&:has(+[aria-current])]:after:opacity-0 [&:has(+*:hover)]:after:opacity-0',
-                  isCurrent && 'after:opacity-0'
-                )}
-              >
-                {/* Number → play on hover; the current song shows a small accent indicator. */}
-                <button
-                  onClick={playToggle}
-                  aria-label={playingThis ? `Pause ${s.title}` : `Play ${s.title}`}
-                  className="relative flex size-6 shrink-0 items-center justify-center rounded-full text-fg-3 transition-colors duration-150 hover:bg-ink/[0.08] hover:text-fg"
-                >
-                  <span className={cn('tabular text-label transition-opacity duration-150 group-hover/row:opacity-0', isCurrent && 'opacity-0')}>{idx + 1}</span>
-                  <span
-                    className={cn(
-                      'absolute inset-0 flex items-center justify-center transition-opacity duration-150',
-                      isCurrent ? 'text-accent opacity-100 group-hover/row:opacity-0' : 'opacity-0'
-                    )}
-                  >
-                    {playingThis ? <AudioLines size={15} strokeWidth={1.75} /> : <Pause size={12} strokeWidth={0} fill="currentColor" />}
-                  </span>
-                  <span className="absolute inset-0 flex items-center justify-center text-fg opacity-0 transition-opacity duration-150 group-hover/row:opacity-100">
-                    {playingThis ? <Pause size={12} strokeWidth={0} fill="currentColor" /> : <Play size={12} strokeWidth={0} fill="currentColor" className="translate-x-px" />}
-                  </span>
-                </button>
-
-                <button onClick={playToggle} tabIndex={-1} aria-hidden className="relative size-10 shrink-0 overflow-hidden rounded-sm bg-gradient-to-br from-ink/[0.07] to-ink/[0.02]">
-                  {s.thumbnailUrl ? (
-                    <img src={s.thumbnailUrl} alt="" className="size-full object-cover" draggable={false} />
-                  ) : (
-                    <span className="flex size-full items-center justify-center text-fg-3">
-                      <Music2 size={15} strokeWidth={1.5} />
-                    </span>
-                  )}
-                  <span className="pointer-events-none absolute inset-0 rounded-sm ring-1 ring-inset ring-ink/[0.08]" />
-                </button>
-
-                <div className="min-w-0 flex-1">
-                  <p className={cn('truncate text-body font-medium transition-colors duration-150', isCurrent ? 'text-accent' : 'text-fg')} title={s.title}>
-                    {s.title}
-                  </p>
-                  <p className="mt-0.5 truncate text-label text-fg-2">{s.creator ?? s.extractor}</p>
-                </div>
-
-                <span className="w-12 shrink-0 text-right">
-                  <Badge className="border-transparent bg-ink/[0.045] text-fg-3">{s.ext.toUpperCase()}</Badge>
-                </span>
-                <span className={cn('tabular w-11 shrink-0 text-right text-label', isCurrent ? 'text-fg-2' : 'text-fg-3')}>{formatDuration(s.durationSec)}</span>
-                {/* Fixed-width slot, so revealing the actions never moves the columns. */}
-                <div className="flex w-[88px] shrink-0 justify-end opacity-0 transition-opacity duration-150 focus-within:opacity-100 group-hover/row:opacity-100">
-                  <IconButton label="Open in LAB" onClick={() => openInLab(s)}>
-                    <FlaskConical size={14} strokeWidth={1.5} />
-                  </IconButton>
-                  <IconButton label="Show in folder" onClick={() => void reveal(s.id)}>
-                    <FolderOpen size={14} strokeWidth={1.5} />
-                  </IconButton>
-                  <IconButton label={`Delete ${s.title}`} onClick={() => setToDelete(s)} className="hover:text-danger">
-                    <Trash2 size={14} strokeWidth={1.5} />
-                  </IconButton>
-                </div>
-              </div>
+                track={{ key: s.id, title: s.title, artist: s.creator ?? s.extractor, durationSec: s.durationSec, artworkUrl: s.thumbnailUrl, tag: s.ext.toUpperCase() }}
+                index={idx}
+                isCurrent={isCurrent}
+                playing={music.playing}
+                onPlay={() => (playerStore.get().current?.id === s.id ? player.toggle() : playAndOpen(s, latestList.current))}
+                actionsWidth={160}
+                actions={
+                  <>
+                    <LikeButton track={track} />
+                    <AddToPlaylistButton tracks={[track]} />
+                    <IconButton label="Open in LAB" onClick={() => openInLab(s)}>
+                      <FlaskConical size={14} strokeWidth={1.5} />
+                    </IconButton>
+                    <IconButton label="Show in folder" onClick={() => void reveal(s.id)}>
+                      <FolderOpen size={14} strokeWidth={1.5} />
+                    </IconButton>
+                    <IconButton label={`Delete ${s.title}`} onClick={() => setToDelete(s)} className="hover:text-danger">
+                      <Trash2 size={14} strokeWidth={1.5} />
+                    </IconButton>
+                  </>
+                }
+              />
             )
           })}
         </div>

@@ -4,6 +4,9 @@
 import type { AnalyzeResult, AppUpdateStatus, ToolStatus, ToolUpdateProgress, ToolUpdateState } from './types/media'
 import type { AudioJobRequest, DownloadJob, VideoJobRequest } from './types/job'
 import type { LibraryItem } from './types/library'
+import type { ImportResult, StreamProblem } from './stream'
+import type { SpotifyPlaylistSummary, SpotifyStatus } from './types/accounts'
+import type { CacheUsage, PlaybackStats, PrepPriority, StreamStatus } from './types/playback'
 import type { ExportDone, ExportSettings, KeyAnalysis, TempoAnalysis, LabOpened, LabProgress, LabResult, LabUserMeta, PeakReading, PrepSettings, PreviewRender, TrimRegion, WaveformData, WaveSlice } from './types/lab'
 
 export const IPC = {
@@ -40,6 +43,21 @@ export const IPC = {
   listJobs: 'jobs:list',
   jobUpdate: 'jobs:update',
   libraryList: 'library:list',
+  streamRead: 'stream:read',
+  streamMatch: 'stream:match',
+  streamPrepare: 'stream:prepare',
+  streamActive: 'stream:active',
+  streamReadiness: 'stream:readiness',
+  streamConfigure: 'stream:configure',
+  streamCacheUsage: 'stream:cache-usage',
+  streamClearCache: 'stream:clear-cache',
+  streamStats: 'stream:stats',
+  streamWhy: 'stream:why',
+  spotifyStatus: 'spotify:status',
+  spotifyConnect: 'spotify:connect',
+  spotifyCancel: 'spotify:cancel',
+  spotifyDisconnect: 'spotify:disconnect',
+  spotifyPlaylists: 'spotify:playlists',
   libraryOpenExternal: 'library:open-external',
   labPick: 'lab:pick',
   labOpenPath: 'lab:open-path',
@@ -125,6 +143,36 @@ export interface StashApi {
     list(): Promise<LibraryItem[]>
     /** Opens the file in the system's default player. */
     openExternal(id: string): Promise<boolean>
+  }
+
+  stream: {
+    /** Reads a pasted playlist link (YouTube, YouTube Music, SoundCloud, Spotify) into songs. */
+    readPlaylist(url: string): Promise<ImportResult>
+    /** Finds a song on YouTube. ok:false = the search itself failed (try again later). */
+    match(song: { title: string; artist?: string; durationSec?: number }, exclude?: string[]): Promise<{ ok: true; match: { ref: string; artworkUrl: string; alts: string[] } | null } | { ok: false }>
+    /** Prepares songs at a priority (0 = clicked … 5 = idle). 0–1 also fetch the audio. */
+    prepare(refs: string[], priority: PrepPriority): Promise<void>
+    /** The playlist on screen: prepare all of it; drop queued background work for others. */
+    setActive(refs: string[]): Promise<void>
+    readiness(refs: string[]): Promise<StreamStatus[]>
+    /** Readiness changes, in batches. Returns an unsubscribe function. */
+    onStatus(cb: (batch: StreamStatus[]) => void): () => void
+    configure(c: { smart: boolean; limitMB: number }): Promise<void>
+    cacheUsage(): Promise<CacheUsage>
+    clearCache(): Promise<void>
+    /** Development measurements (start times, hits, lookups). */
+    stats(): Promise<PlaybackStats>
+    /** Why this song last failed to play (null = it didn't). */
+    why(ref: string): Promise<StreamProblem | null>
+  }
+
+  spotify: {
+    status(): Promise<SpotifyStatus>
+    /** Opens Spotify's sign-in in the browser and waits for it. */
+    connect(clientId: string): Promise<{ ok: true; status: SpotifyStatus } | { ok: false; message: string }>
+    cancel(): Promise<void>
+    disconnect(): Promise<SpotifyStatus>
+    playlists(): Promise<{ ok: true; playlists: SpotifyPlaylistSummary[] } | { ok: false; message: string }>
   }
 
   lab: {

@@ -56,6 +56,26 @@ const fallback: StashApi = {
     list: async () => [],
     openExternal: async () => false
   },
+  stream: {
+    readPlaylist: async () => ({ ok: false, message: 'Importing only works in the Stash app.' }),
+    match: async () => ({ ok: false }),
+    prepare: async () => undefined,
+    setActive: async () => undefined,
+    readiness: async () => [],
+    onStatus: () => () => undefined,
+    configure: async () => undefined,
+    cacheUsage: async () => ({ bytes: 0, songs: 0, limitBytes: 2 * 1024 ** 3, persistentSongs: 0 }),
+    clearCache: async () => undefined,
+    stats: async () => ({ requests: 0, cacheHits: 0, bufferHits: 0, direct: 0, filled: 0, lookups: 0, lookupMedianMs: null, buffersStarted: 0, duplicatesAvoided: 0, failures: 0, firstByteMedianMs: null, firstByteP95Ms: null, processes: 0 }),
+    why: async () => null
+  },
+  spotify: {
+    status: async () => ({ clientId: null, connected: false, user: null, signingIn: false, redirectUri: 'http://127.0.0.1:43821/callback' }),
+    connect: async () => ({ ok: false, message: 'Only works in the Stash app.' }),
+    cancel: async () => undefined,
+    disconnect: async () => ({ clientId: null, connected: false, user: null, signingIn: false, redirectUri: 'http://127.0.0.1:43821/callback' }),
+    playlists: async () => ({ ok: false, message: 'Only works in the Stash app.' })
+  },
 
   lab: {
     pickFile: async () => ({ ok: false, code: 'TOOLS_MISSING', message: 'Desktop app only.' }),

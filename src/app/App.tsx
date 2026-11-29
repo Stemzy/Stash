@@ -4,7 +4,7 @@ import { motion } from 'motion/react'
 import { useActivePage, type PageId } from '@/shared/model/navigation'
 import { cn } from '@/shared/lib/format'
 import { t } from '@/shared/lib/motion'
-import { useSettings, intensityFor } from '@/entities/settings/model'
+import { useSettings, intensityFor, useCurrentTheme } from '@/entities/settings/model'
 import { seedSamples } from '@/entities/job/model'
 import { TitleBar, Sidebar } from '@/widgets/Chrome'
 import { AmbientBackdrop, useBackdropFor } from '@/widgets/AmbientBackdrop'
@@ -23,6 +23,11 @@ import { MusicBar } from '@/widgets/MusicBar'
 import { NowPlaying, useNowPlaying } from '@/features/player/NowPlaying'
 import { usePlayer } from '@/features/player/model'
 import { SettingsModal } from '@/widgets/SettingsModal'
+import { useArtworkAccent } from '@/features/artwork-accent/useArtworkAccent'
+import { CreatePlaylistDialog } from '@/features/playlists/CreatePlaylistDialog'
+import { resumeImports } from '@/features/playlists/importer'
+import { startReadiness } from '@/features/playlists/readiness'
+import { FixMatchDialog } from '@/features/playlists/FixMatchDialog'
 
 const PAGES: Record<PageId, () => ReactNode> = {
   videos: VideosPage,
@@ -36,8 +41,9 @@ const PAGES: Record<PageId, () => ReactNode> = {
 export function App() {
   const active = useActivePage()
   const settings = useSettings()
-  const { backdrop, liveBackdrop, theme, backgroundArt } = settings
-  const intensity = intensityFor(settings, theme)
+  const { backdrop, liveBackdrop, backgroundArt } = settings
+  const look = useCurrentTheme()
+  const intensity = intensityFor(settings, look.id)
   const live = useLive()
   const pageArtwork = useBackdropFor(active)
   const np = useNowPlaying()
@@ -47,13 +53,18 @@ export function App() {
 
   useEffect(seedSamples, [])
   useEffect(installClickSounds, [])
+  useArtworkAccent()
+  useEffect(() => {
+    startReadiness()
+    resumeImports()
+  }, [])
 
   return (
     <div className="relative flex h-full flex-col bg-base text-fg">
       <AmbientBackdrop
         src={artwork}
         style={backdrop}
-        theme={theme}
+        theme={look}
         intensity={intensity}
         orbit={liveBackdrop}
         // Reacts to the beat in the Library and on Now Playing, while something plays.
@@ -63,7 +74,7 @@ export function App() {
       {/* Above the artwork tint, below every piece of UI. */}
       {backgroundArt && (
         <motion.div className="pointer-events-none absolute inset-0" initial={false} animate={{ opacity: stage ? 0 : 1 }} transition={t.base}>
-          <BackgroundArt theme={theme} />
+          <BackgroundArt theme={look} />
         </motion.div>
       )}
       <TitleBar />
@@ -104,6 +115,8 @@ export function App() {
         </motion.div>
       </div>
       <SettingsModal />
+      <CreatePlaylistDialog />
+      <FixMatchDialog />
       <Toaster />
       <UpdateBanner />
     </div>

@@ -27,6 +27,9 @@ import { navigate } from '@/shared/model/navigation'
 import { labActions } from '@/features/lab/model'
 import { player, playerStore, usePlayer } from './model'
 import { libraryTabStore, useLibrary } from './library'
+import { LikeButton } from '@/features/playlists/parts'
+import { LoadingRing } from './LoadingRing'
+import { trackFromItem } from '@/features/playlists/model'
 
 // Full-window "Now Playing": big artwork, the song, full controls and your Music
 // list beside it, over the flowing light from the cover. Esc or the arrow closes it.
@@ -40,10 +43,11 @@ export const nowPlaying = {
     if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined)
     nowPlayingStore.set((s) => ({ ...s, open: false }))
   },
-  /** The down arrow: close and land on your Music list in the Library. */
+  /** The down arrow: close and land back on the list you played from in the Library. */
   back: () => {
     nowPlaying.close()
-    libraryTabStore.set('audio')
+    // Played from a playlist: go back to it. Otherwise to the Music list.
+    if (libraryTabStore.get() !== 'playlists') libraryTabStore.set('audio')
     navigate('library')
   },
   toggleList: () => nowPlayingStore.set((s) => ({ ...s, list: !s.list }))
@@ -72,7 +76,9 @@ export function NowPlaying() {
   const np = useNowPlaying()
   const s = usePlayer()
   const { items } = useLibrary()
-  const music = items.filter((i) => i.kind === 'audio')
+  // The list you're playing from (a playlist, Liked Songs…), else your whole Music library.
+  const music = s.queue.length ? s.queue : items.filter((i) => i.kind === 'audio')
+  const listName = s.queue.length ? (s.queueName ?? 'Music') : 'Music'
   const [full, toggleFull] = useFullscreen()
   const track = s.current
 
@@ -137,6 +143,8 @@ export function NowPlaying() {
                       </p>
                       <p className="mt-1 truncate text-body text-fg-2">{track.creator ?? track.extractor}</p>
                     </div>
+                    <LikeButton track={trackFromItem(track)} size={17} className="mt-0.5 size-8" />
+                    {!track.id.includes(':') && (
                     <button
                       onClick={() => {
                         labActions.setTool('key')
@@ -153,6 +161,7 @@ export function NowPlaying() {
                       <FlaskConical size={13} strokeWidth={1.75} />
                       LAB
                     </button>
+                    )}
                   </div>
 
                   <div>
@@ -160,7 +169,7 @@ export function NowPlaying() {
                     <div className="mt-5">
                       <Scrubber value={s.time} max={s.duration} step={5} ariaLabel="Seek" onCommit={player.seek} />
                       <div className="tabular mt-1.5 flex justify-between text-meta text-fg-3">
-                        <span>{formatDuration(s.time)}</span>
+                        <span>{s.loading && s.time < 0.5 ? 'Loading…' : formatDuration(s.time)}</span>
                         <span>{formatDuration(s.duration || undefined)}</span>
                       </div>
                     </div>
@@ -174,16 +183,18 @@ export function NowPlaying() {
                         <SkipBack size={18} strokeWidth={1.75} fill="currentColor" />
                       </RoundButton>
                       <button
-                        aria-label={s.playing ? 'Pause' : 'Play'}
-                        title={s.playing ? 'Pause (Space)' : 'Play (Space)'}
+                        aria-label={s.loading ? 'Loading' : s.playing ? 'Pause' : 'Play'}
+                        aria-busy={s.loading || undefined}
+                        title={s.loading ? 'Getting the song ready…' : s.playing ? 'Pause (Space)' : 'Play (Space)'}
                         onClick={player.toggle}
-                        className="flex size-12 items-center justify-center rounded-full bg-fg text-[var(--color-base)] shadow-[0_2px_10px_rgb(0_0_0/0.35)] transition-[background-color,transform] duration-150 hover:bg-fg/90 active:scale-[0.94]"
+                        className="relative flex size-12 items-center justify-center rounded-full bg-fg text-[var(--color-base)] shadow-[0_2px_10px_rgb(0_0_0/0.35)] transition-[background-color,transform] duration-150 hover:bg-fg/90 active:scale-[0.94]"
                       >
                         {s.playing ? (
                           <Pause size={20} strokeWidth={0} fill="currentColor" />
                         ) : (
                           <Play size={20} strokeWidth={0} fill="currentColor" className="translate-x-[1.5px]" />
                         )}
+                        <LoadingRing show={s.loading} size={48} />
                       </button>
                       <RoundButton label="Next" onClick={player.next} disabled={!player.hasNext()}>
                         <SkipForward size={18} strokeWidth={1.75} fill="currentColor" />
@@ -217,7 +228,7 @@ export function NowPlaying() {
                   className="glass-deep relative shrink-0 overflow-hidden border-l border-line bg-sidebar/55"
                   aria-label="Music"
                 >
-                  <SongList music={music} current={track} playing={s.playing} />
+                  <SongList music={music} name={listName} current={track} playing={s.playing} />
                 </motion.aside>
               )}
             </AnimatePresence>
@@ -260,7 +271,7 @@ function VolumeRow() {
   )
 }
 
-function SongList({ music, current, playing }: { music: LibraryItem[]; current: LibraryItem; playing: boolean }) {
+function SongList({ music, name, current, playing }: { music: LibraryItem[]; name: string; current: LibraryItem; playing: boolean }) {
   const listRef = useRef<HTMLDivElement>(null)
   // Bring the playing song into view when the list opens or the song changes.
   useEffect(() => {
@@ -269,7 +280,7 @@ function SongList({ music, current, playing }: { music: LibraryItem[]; current: 
   return (
     <div className="flex h-full w-[340px] flex-col">
       <div className="flex items-baseline justify-between px-5 pb-2 pt-4">
-        <p className="text-body font-semibold">Music</p>
+        <p className="min-w-0 truncate pr-3 text-body font-semibold">{name}</p>
         <p className="text-label text-fg-3">{music.length === 1 ? '1 song' : `${music.length} songs`}</p>
       </div>
       <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
@@ -280,7 +291,7 @@ function SongList({ music, current, playing }: { music: LibraryItem[]; current: 
             <button
               key={m.id}
               data-current={on || undefined}
-              onClick={() => (on ? player.toggle() : player.play(m, music))}
+              onClick={() => (on ? player.toggle() : player.play(m, music, name))}
               className={cn(
                 'group flex w-full items-center gap-3 rounded-sm px-3 py-2 text-left transition-colors duration-150',
                 on ? 'bg-ink/[0.08]' : 'hover:bg-ink/[0.05]'

@@ -1,9 +1,37 @@
 import { createStore, useStore } from '@/shared/lib/store'
 import { api } from '@/shared/api'
-import { THEMES, isThemeId, type ThemeId } from './themes'
+import type { ThemeDef, ThemeId } from './themes'
+import { customThemesStore, getTheme, isThemeId, themePreviewStore, useThemePreview } from './customThemes'
 import { applyTheme } from './applyTheme'
 
 export type BackdropStyle = 'blur' | 'glow' | 'off'
+
+export interface PlaybackSettings {
+  /** Prepare songs in the background (validation, lookups, upcoming audio). */
+  smart: boolean
+  /** Check every song of a playlist right after it's imported. */
+  onImport: boolean
+  /** Prepare the whole playlist you open. */
+  onOpen: boolean
+  /** How many upcoming songs to get ready (1–5). */
+  lookahead: number
+  /** Playback cache size limit, in MB. */
+  cacheMB: number
+}
+
+export const CACHE_SIZES = [512, 1024, 2048, 5120, 10240]
+
+function cleanPlayback(v: unknown): PlaybackSettings {
+  const o = (v && typeof v === 'object' ? v : {}) as Record<string, unknown>
+  const n = (x: unknown, ok: (n: number) => boolean, d: number) => (typeof x === 'number' && ok(x) ? x : d)
+  return {
+    smart: o.smart !== false,
+    onImport: o.onImport !== false,
+    onOpen: o.onOpen !== false,
+    lookahead: n(o.lookahead, (x) => Number.isInteger(x) && x >= 1 && x <= 5, 2),
+    cacheMB: n(o.cacheMB, (x) => CACHE_SIZES.includes(x), 2048)
+  }
+}
 
 export interface Settings {
   backdrop: BackdropStyle
@@ -19,6 +47,10 @@ export interface Settings {
   ambientIntensity: Partial<Record<ThemeId, number>>
   /** The pop-and-punch intro when Stash opens (on unless turned off). */
   startupAnimation: boolean
+  /** While a song plays, the accent colour comes from its cover art (on unless turned off). */
+  artworkAccent: boolean
+  /** Imported-playlist playback: getting songs ready ahead of time. */
+  playback: PlaybackSettings
   /** 2000s-style interface sounds; both off by default. Volume 0–100. */
   sounds: { downloads: boolean; clicks: boolean; volume: number; /** The pop-and-punch sounds when Stash opens (on unless turned off). */ startup: boolean }
 }
@@ -45,6 +77,8 @@ export const settingsStore = createStore<Settings>({
   theme: isThemeId(saved.theme) ? saved.theme : 'default',
   ambientIntensity: cleanIntensity(saved.ambientIntensity),
   startupAnimation: saved.startupAnimation !== false,
+  artworkAccent: saved.artworkAccent !== false,
+  playback: cleanPlayback(saved.playback),
   sounds: {
     downloads: saved.sounds?.downloads === true,
     clicks: saved.sounds?.clicks === true,
@@ -64,12 +98,26 @@ function cleanIntensity(v: unknown): Partial<Record<ThemeId, number>> {
 
 /** The intensity in effect for a theme (saved value, or the theme's designed default). */
 export function intensityFor(s: Pick<Settings, 'ambientIntensity'>, theme: ThemeId): number {
-  return s.ambientIntensity[theme] ?? THEMES[theme].ambient.defaultIntensity
+  return s.ambientIntensity[theme] ?? getTheme(theme).ambient.defaultIntensity
+}
+
+/** The theme on screen: the one being edited in the Theme maker, otherwise the chosen one. */
+export function currentTheme(): ThemeDef {
+  return themePreviewStore.get() ?? getTheme(settingsStore.get().theme)
+}
+export function useCurrentTheme(): ThemeDef {
+  const preview = useThemePreview()
+  const { theme } = useSettings()
+  useStore(customThemesStore)
+  return preview ?? getTheme(theme)
 }
 
 // Apply the saved theme before the first paint, then follow changes.
-applyTheme(settingsStore.get().theme)
-settingsStore.subscribe(() => applyTheme(settingsStore.get().theme))
+applyTheme(currentTheme())
+const follow = () => applyTheme(currentTheme())
+settingsStore.subscribe(follow)
+themePreviewStore.subscribe(follow)
+customThemesStore.subscribe(follow)
 
 settingsStore.subscribe(() => {
   try {
