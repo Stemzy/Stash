@@ -9,9 +9,33 @@ import { player } from './model'
 export const libraryStore = createStore<{ items: LibraryItem[]; loaded: boolean }>({ items: [], loaded: false })
 export const useLibrary = () => useStore(libraryStore)
 
-/** Which Library tab is showing (kept here so the full player can go back to Music). */
-export const libraryTabStore = createStore<'video' | 'audio' | 'playlists'>('video')
+type LibraryTab = 'video' | 'audio' | 'playlists'
+const TAB_KEY = 'stash.libraryTab.v1'
+const savedTab = (): LibraryTab => {
+  try {
+    const v = localStorage.getItem(TAB_KEY)
+    return v === 'audio' || v === 'playlists' || v === 'video' ? v : 'video'
+  } catch {
+    return 'video'
+  }
+}
+
+/** Which Library tab is showing. Remembered across restarts, so Library opens where you left it. */
+export const libraryTabStore = createStore<LibraryTab>(savedTab())
 export const useLibraryTab = () => useStore(libraryTabStore)
+libraryTabStore.subscribe(() => {
+  try {
+    localStorage.setItem(TAB_KEY, libraryTabStore.get())
+  } catch {
+    /* not saved: opens on Videos next time */
+  }
+})
+
+/**
+ * Pressing Library in the sidebar: back to the main view of the tab you were last on
+ * (out of a video you're watching or a playlist you opened). Music keeps playing.
+ */
+export const libraryHomeStore = createStore(0)
 
 let inflight: Promise<void> | null = null
 export function reloadLibrary(): Promise<void> {

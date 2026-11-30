@@ -33,6 +33,7 @@ import { LoadingRing } from './LoadingRing'
 import { trackFromItem } from '@/features/playlists/model'
 import { useLyrics } from '@/features/lyrics/model'
 import { LyricsView } from '@/features/lyrics/LyricsView'
+import { usableLines } from '@shared/lyrics'
 import { useSettings } from '@/entities/settings/model'
 
 // Full-window "Now Playing": big artwork, the song, full controls and your Music
@@ -90,9 +91,13 @@ export function NowPlaying() {
   const track = s.current
   const settings = useSettings()
   const lyr = useLyrics(settings.lyrics ? track : null)
-  const hasLyrics = lyr?.status === 'ready'
+  // Only time-synced lyrics with actual words that fit this recording; otherwise the usual layout.
+  // (Decided once the song's length is known, so the layout doesn't switch back and forth.)
+  const hasLyrics = lyr?.status === 'ready' && s.duration > 0 && !!usableLines(lyr.lyrics, s.duration)
   const showLyrics = hasLyrics && np.lyrics
-  const showList = np.list && !showLyrics
+  // The list and lyrics take turns. With lyrics on, a song without any keeps the centred layout
+  // (the list only opens from its button).
+  const showList = np.list && !np.lyrics
   const stacked = showList || showLyrics
 
   useEffect(() => {

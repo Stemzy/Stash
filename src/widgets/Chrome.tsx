@@ -9,6 +9,8 @@ import { useJobs, isActive } from '@/entities/job/model'
 import { isElectron } from '@/shared/api'
 import { openSettings, useSettingsUi } from '@/widgets/SettingsModal'
 import { SidebarSpotify } from '@/features/accounts/spotify'
+import { libraryHomeStore } from '@/features/player/library'
+import { openPlaylistStore } from '@/features/playlists/parts'
 
 /** 36px draggable title bar. Windows draws its own caption buttons on the right. */
 export function TitleBar() {
@@ -47,7 +49,18 @@ export function Sidebar() {
       </div>
       <div className="my-3 h-px bg-line" />
       <div className="flex flex-col gap-0.5">
-        <SidebarItem id="library" label="Library" icon={<Library size={16} strokeWidth={1.5} />} active={active === 'library'} />
+        <SidebarItem
+          id="library"
+          label="Library"
+          icon={<Library size={16} strokeWidth={1.5} />}
+          active={active === 'library'}
+          onClick={() => {
+            // Back to the tab you were last on, out of any playlist or video; the music keeps playing.
+            openPlaylistStore.set(null)
+            libraryHomeStore.set((n) => n + 1)
+            navigate('library')
+          }}
+        />
         <SidebarItem id="lab" label="LAB" icon={<FlaskConical size={16} strokeWidth={1.5} />} active={active === 'lab'} />
       </div>
       <div className="my-3 h-px bg-line" />

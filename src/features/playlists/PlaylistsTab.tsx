@@ -17,7 +17,7 @@ import { AddToPlaylistButton, LikeButton, PlaylistCover, openPlaylistStore, useO
 import { createPlaylistDialog } from './CreatePlaylistDialog'
 import { playTracks, prepare, resolve, type TrackState } from './play'
 import { matchPlaylist, retryNotFound, useMatchProgress } from './importer'
-import { RefreshCw, Wrench } from 'lucide-react'
+import { ImagePlus, RefreshCw, Wrench } from 'lucide-react'
 import { PROBLEM_SHORT } from '@shared/stream'
 import { settingsStore, useSettings } from '@/entities/settings/model'
 import type { ReadyState } from '@shared/types/playback'
@@ -128,6 +128,7 @@ interface Card {
   meta: string
   special?: SpecialKind
   tracks: PlaylistTrack[]
+  cover?: string
   open: () => void
   play?: () => void
   updatedAt?: string
@@ -165,6 +166,7 @@ export function PlaylistsGrid({ query }: { query: string }) {
         name: p.name,
         meta: songs(p.tracks.length),
         tracks: p.tracks,
+        cover: p.cover,
         open: () => openPlaylistStore.set(p.id),
         play: p.tracks.length ? () => playOrSay(p.tracks, { name: p.name }) : undefined,
         updatedAt: p.updatedAt,
@@ -181,7 +183,7 @@ export function PlaylistsGrid({ query }: { query: string }) {
         {cards.map((c) => (
           <div key={c.key} className="group/row relative -mx-3 flex items-center gap-3.5 rounded-sm px-3 py-2 transition-colors duration-150 hover:bg-ink/[0.035]">
             <button onClick={c.open} className="absolute inset-0 rounded-sm" aria-label={`Open ${c.name}`} />
-            <PlaylistCover special={c.special} tracks={c.tracks} className="pointer-events-none size-12 shrink-0 rounded-sm" iconSize="44%" />
+            <PlaylistCover special={c.special} tracks={c.tracks} cover={c.cover} className="pointer-events-none size-12 shrink-0 rounded-sm" iconSize="44%" />
             <div className="pointer-events-none min-w-0 flex-1">
               <p className="truncate text-body font-medium">{c.name}</p>
               <p className="mt-0.5 truncate text-label text-fg-2">
@@ -210,7 +212,7 @@ export function PlaylistsGrid({ query }: { query: string }) {
           <motion.div key={c.key} layout="position" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={t.base} className="group/card relative">
             <button onClick={c.open} className="block w-full rounded-md text-left">
               <span className="relative block aspect-square overflow-hidden rounded-md shadow-[var(--shadow-card)]">
-                <PlaylistCover special={c.special} tracks={c.tracks} className="size-full transition-[filter] duration-200 ease-out-soft group-hover/card:brightness-[1.06]" />
+                <PlaylistCover special={c.special} tracks={c.tracks} cover={c.cover} className="size-full transition-[filter] duration-200 ease-out-soft group-hover/card:brightness-[1.06]" />
                 <span className="pointer-events-none absolute inset-0 rounded-md ring-1 ring-inset ring-ink/[0.08] transition-[box-shadow] duration-200 group-hover/card:ring-ink/[0.18]" />
                 {c.source && (
                   <span className="media-dark absolute left-2 top-2 flex h-5 items-center gap-1 rounded-full bg-black/55 pl-1.5 pr-2 text-[10px] font-medium text-white/90 backdrop-blur-md">
@@ -357,10 +359,27 @@ export function PlaylistPage() {
 
       {/* Header */}
       <div className="flex items-end gap-6">
-        <span className="relative block size-[184px] shrink-0 overflow-hidden rounded-md shadow-[0_18px_40px_rgb(0_0_0/0.35)]">
-          <PlaylistCover special={isLiked ? 'liked' : undefined} tracks={tracks} className="size-full" />
-          <span className="pointer-events-none absolute inset-0 rounded-md ring-1 ring-inset ring-ink/[0.08]" />
-        </span>
+        {pl ? (
+          // Your playlist's cover: click to choose your own picture (opens Edit details).
+          <button
+            onClick={() => createPlaylistDialog.open({ edit: pl })}
+            aria-label="Change cover"
+            title="Change cover"
+            className="group relative block size-[184px] shrink-0 overflow-hidden rounded-md shadow-[0_18px_40px_rgb(0_0_0/0.35)] outline-none focus-visible:focus-halo"
+          >
+            <PlaylistCover tracks={tracks} cover={pl.cover} className="size-full" />
+            <span className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-black/50 text-white opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100">
+              <ImagePlus size={26} strokeWidth={1.5} />
+              <span className="text-label font-medium">Choose image</span>
+            </span>
+            <span className="pointer-events-none absolute inset-0 rounded-md ring-1 ring-inset ring-ink/[0.08]" />
+          </button>
+        ) : (
+          <span className="relative block size-[184px] shrink-0 overflow-hidden rounded-md shadow-[0_18px_40px_rgb(0_0_0/0.35)]">
+            <PlaylistCover special="liked" tracks={tracks} className="size-full" />
+            <span className="pointer-events-none absolute inset-0 rounded-md ring-1 ring-inset ring-ink/[0.08]" />
+          </span>
+        )}
         <div className="min-w-0 flex-1 pb-1">
           <p className="small-caps text-fg-3">{isLiked ? 'Auto playlist' : 'Playlist'}</p>
           <h1 className="mt-1.5 truncate text-[30px] font-bold leading-[36px] tracking-[-0.02em]" title={name}>

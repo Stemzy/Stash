@@ -1,10 +1,11 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { animate, motion, useMotionValue, type MotionValue } from 'motion/react'
-import { activeLine, lineProgress, type LyricLine, type Lyrics } from '@shared/lyrics'
+import { activeLine, lineProgress, usableLines, type LyricLine, type Lyrics } from '@shared/lyrics'
 import { cn } from '@/shared/lib/format'
 import { player, playbackTime } from '@/features/player/model'
 
-// Lyrics beside the player in Now Playing.
+// Lyrics beside the player in Now Playing (only songs with time-synced words: anything
+// else keeps the usual layout).
 //
 // One positioning model: every row has its own vertical position (a motion value),
 // set from the rows' measured heights and a single "scroll" number. Nothing else
@@ -43,17 +44,15 @@ export const LYRICS_MOTION = {
   lead: 0.15
 }
 
+/** Synced lyrics beside the player. Now Playing only opens this when `usableLines` finds some. */
 export function LyricsView({ lyrics, audioDuration }: { lyrics: Lyrics; audioDuration: number }) {
-  // Timing made for a different length of recording would drift: show it as plain text instead.
-  const fits = !audioDuration || !lyrics.durationSec || Math.abs(audioDuration - lyrics.durationSec) <= 4
   const lines = useMemo(() => {
-    if (!lyrics.synced || !fits) return null
-    const l = lyrics.synced
+    const l = usableLines(lyrics, audioDuration)
+    if (!l) return null
     // A long intro gets a "♪" line so there's something to look at.
     return l[0] && l[0].t > 4 && l[0].text ? [{ t: 0, text: '' }, ...l] : l
-  }, [lyrics, fits])
-  if (!lines) return <PlainLyrics text={lyrics.plain ?? ''} />
-  return <SyncedLyrics lines={lines} />
+  }, [lyrics, audioDuration])
+  return lines ? <SyncedLyrics lines={lines} /> : null
 }
 
 interface RowHandle {
@@ -293,15 +292,5 @@ function Credit({ index, register }: { index: number; register: (i: number, h: R
     <motion.div ref={ref} data-row={index} style={{ y }} className="absolute inset-x-0 top-0 pt-8 text-meta text-fg-3">
       Lyrics from LRCLIB
     </motion.div>
-  )
-}
-
-function PlainLyrics({ text }: { text: string }) {
-  return (
-    <div className="lyrics-scroll h-full overflow-y-auto pb-[30vh] pr-6 pt-[10%]" aria-label="Lyrics">
-      <p className="mb-5 text-label text-fg-3">These lyrics aren’t synced to the song.</p>
-      <p className="whitespace-pre-line text-[clamp(18px,1.45vw,28px)] font-semibold leading-[1.55] text-fg/70">{text}</p>
-      <p className="mt-10 text-meta text-fg-3">Lyrics from LRCLIB</p>
-    </div>
   )
 }

@@ -9,6 +9,9 @@ import { handleThumbScheme, thumbSchemePrivileges } from './services/jobs/thumbs
 import { handleMediaScheme, mediaSchemePrivileges } from './services/library/library'
 import { registerLibraryIpc } from './ipc/library.ipc'
 import { registerStreamIpc } from './ipc/stream.ipc'
+import { registerDiscordIpc } from './ipc/discord.ipc'
+import { registerCoversIpc } from './ipc/covers.ipc'
+import { closeDiscord } from './services/discord/presence'
 import { clearSessionBuffer, handleStreamScheme, streamSchemePrivileges } from './services/stream/engine'
 import { registerLabIpc } from './ipc/lab.ipc'
 import { savedAppearance } from './lib/appearance'
@@ -79,6 +82,8 @@ if (!app.requestSingleInstanceLock()) {
     await registerJobsIpc() // loads saved jobs before the window asks for them
     registerLibraryIpc()
     registerStreamIpc()
+    registerDiscordIpc()
+    registerCoversIpc()
     allowOnlyWhatTheAppUses()
     registerLabIpc()
     createWindow()
@@ -87,7 +92,10 @@ if (!app.requestSingleInstanceLock()) {
     })
   })
   // The session playback buffer is temporary: gone when Stash closes.
-  app.on('will-quit', () => clearSessionBuffer())
+  app.on('will-quit', () => {
+    closeDiscord()
+    clearSessionBuffer()
+  })
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') app.quit()
   })

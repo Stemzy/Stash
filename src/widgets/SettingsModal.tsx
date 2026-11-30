@@ -1,3 +1,4 @@
+import { DiscordAccount } from '@/features/accounts/discord'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { Check, Database, Gauge, Pencil, Plus, UserRound, Download, Info, Palette, Play, Search, Volume2, Wrench, X } from 'lucide-react'
@@ -59,7 +60,7 @@ const SECTIONS: { group: string; items: { id: SectionId; label: string; subtitle
   {
     group: 'Application',
     items: [
-      { id: 'accounts', label: 'Accounts', subtitle: 'Connect music services to import your playlists.', icon: <UserRound size={15} strokeWidth={1.5} /> },
+      { id: 'accounts', label: 'Accounts', subtitle: 'Connect music services to import playlists, and Discord to show what you’re listening to.', icon: <UserRound size={15} strokeWidth={1.5} /> },
       { id: 'data', label: 'Storage & data', subtitle: 'History and what the app keeps on disk.', icon: <Database size={15} strokeWidth={1.5} /> },
       { id: 'about', label: 'About', subtitle: 'Version and responsible use.', icon: <Info size={15} strokeWidth={1.5} /> }
     ]
@@ -553,6 +554,14 @@ export function SettingsModal() {
         keywords: 'spotify account connect login sign in client id playlist import liked songs premium',
         stacked: true,
         control: <SpotifyAccount />
+      },
+      {
+        section: 'accounts',
+        title: 'Discord',
+        body: 'Shows “Listening to Stash” on your Discord profile while music plays: the song, artist, cover and a progress bar. Nothing shows while paused.',
+        keywords: 'discord rich presence status listening activity profile friends',
+        stacked: true,
+        control: <DiscordAccount />
       },
       {
         section: 'about',

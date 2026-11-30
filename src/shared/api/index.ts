@@ -75,6 +75,16 @@ const fallback: StashApi = {
   lyrics: {
     get: async () => ({ ok: true, lyrics: null })
   },
+  covers: {
+    save: async () => null,
+    remove: async () => undefined
+  },
+  discord: {
+    configure: async () => undefined,
+    setPresence: async () => undefined,
+    status: async () => ({ state: 'off' }),
+    onStatus: () => () => undefined
+  },
   spotify: {
     status: async () => ({ clientId: null, connected: false, user: null, signingIn: false, redirectUri: 'http://127.0.0.1:43821/callback' }),
     connect: async () => ({ ok: false, message: 'Only works in the Stash app.' }),

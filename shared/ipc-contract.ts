@@ -6,6 +6,7 @@ import type { AudioJobRequest, DownloadJob, VideoJobRequest } from './types/job'
 import type { LibraryItem } from './types/library'
 import type { ImportResult, StreamProblem } from './stream'
 import type { LyricsAnswer } from './lyrics'
+import type { DiscordPresence, DiscordStatus } from './types/discord'
 import type { SpotifyPlaylistSummary, SpotifyStatus } from './types/accounts'
 import type { CacheUsage, PlaybackStats, PrepDiagnostics, PrepPriority, StreamStatus } from './types/playback'
 import type { ExportDone, ExportSettings, KeyAnalysis, TempoAnalysis, LabOpened, LabProgress, LabResult, LabUserMeta, PeakReading, PrepSettings, PreviewRender, TrimRegion, WaveformData, WaveSlice } from './types/lab'
@@ -58,6 +59,12 @@ export const IPC = {
   streamRebuffer: 'stream:rebuffer',
   streamRecheck: 'stream:recheck',
   lyricsGet: 'lyrics:get',
+  coverSave: 'covers:save',
+  coverRemove: 'covers:remove',
+  discordConfigure: 'discord:configure',
+  discordPresence: 'discord:presence',
+  discordStatus: 'discord:status',
+  discordStatusEvent: 'discord:status-changed',
   spotifyStatus: 'spotify:status',
   spotifyConnect: 'spotify:connect',
   spotifyCancel: 'spotify:cancel',
@@ -175,6 +182,22 @@ export interface StashApi {
     rebuffer(): Promise<void>
     /** Checks songs again from scratch (forgets earlier results). */
     recheck(refs: string[]): Promise<void>
+  }
+
+  discord: {
+    /** Turns "Listening to Stash" on/off (needs your Discord application's ID). */
+    configure(c: { enabled: boolean; clientId: string }): Promise<void>
+    /** What's playing; null while nothing plays (the card disappears). */
+    setPresence(p: DiscordPresence | null): Promise<void>
+    status(): Promise<DiscordStatus>
+    onStatus(cb: (s: DiscordStatus) => void): () => void
+  }
+
+  covers: {
+    /** Saves a playlist cover (a square image as a data: URL). Returns its app-thumb:// link, or null. */
+    save(dataUrl: string): Promise<string | null>
+    /** Deletes a saved cover. */
+    remove(url: string): Promise<void>
   }
 
   lyrics: {

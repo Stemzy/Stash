@@ -1,6 +1,6 @@
 // Lyrics: LRC reading, word fill, cleaning song names, picking a result. (Made-up lyrics only.)
 import assert from 'node:assert/strict'
-import { activeLine, cleanArtist, cleanTitle, lineProgress, lyricsQueries, parseLrc, scoreLyrics, similarity, toLyrics, LYRICS_THRESHOLD } from '../../shared/lyrics'
+import { hasWords, usableLines, activeLine, cleanArtist, cleanTitle, lineProgress, lyricsQueries, parseLrc, scoreLyrics, similarity, toLyrics, LYRICS_THRESHOLD } from '../../shared/lyrics'
 
 // ---- LRC ----
 const lrc = ['[ar:Someone]', '[offset:+500]', '[00:12.50]first made-up line', '[00:15.00]', '[00:16.00]', '[00:20.25][01:00.00]a chorus line', '[00:18.000]third line', 'not a lyric'].join('\n')
@@ -67,4 +67,21 @@ assert.equal(off.synced, null)
 assert.equal(off.plain, 'la la')
 assert.equal(toLyrics({ trackName: 'Blue Hour', instrumental: true }, want).instrumental, true)
 
-console.log('lyrics: LRC, word fill, song names, matching OK')
+// Only real words count; placeholders and plain text keep the usual layout.
+assert.equal(hasWords('♪'), false)
+assert.equal(hasWords('(Instrumental)'), false)
+assert.equal(hasWords('[Music] ♫'), false)
+assert.equal(hasWords('…'), false)
+assert.equal(hasWords('made up words'), true)
+const sy = (lines: string[], d = 200) => ({ synced: lines.map((text, i) => ({ t: i * 3, text })), plain: null, instrumental: false, durationSec: d, source: 'LRCLIB' as const })
+assert.equal(usableLines(sy(['♪', '']), 200), null, 'only a ♪: no lyrics')
+assert.equal(usableLines(sy(['(Instrumental)']), 200), null)
+assert.equal(usableLines({ ...sy([]), synced: null, plain: 'some words' }, 200), null, 'plain text only: no lyrics view')
+assert.equal(usableLines(sy(['made up words'], 200), 230), null, 'timing for another length')
+assert.deepEqual(usableLines(sy(['♪', 'made up words'], 200), 201)!.map((l) => l.text), ['', 'made up words'], 'placeholders become breaks')
+const inst = toLyrics({ trackName: 'Blue Hour', syncedLyrics: '[00:01.00]♪', plainLyrics: '♪' }, want)
+assert.equal(inst.synced, null)
+assert.equal(inst.plain, null)
+assert.equal(inst.instrumental, true)
+
+console.log('lyrics: LRC, word fill, song names, matching, placeholders OK')

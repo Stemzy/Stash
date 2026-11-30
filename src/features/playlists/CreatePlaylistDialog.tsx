@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { Heart, Link2, Loader2, Music2, Plus } from 'lucide-react'
+import { Heart, ImagePlus, Link2, Loader2, Music2, Plus } from 'lucide-react'
 import { detectPlaylist, type ImportPreview } from '@shared/stream'
 import type { SpotifyPlaylistSummary } from '@shared/types/accounts'
 import { api } from '@/shared/api'
@@ -12,6 +12,8 @@ import { cn } from '@/shared/lib/format'
 import { t } from '@/shared/lib/motion'
 import { notify } from '@/shared/ui/toast'
 import { DESCRIPTION_MAX, NAME_MAX, playlists, type Playlist, type PlaylistTrack } from './model'
+import { PlaylistCover } from './parts'
+import { COVER_ACCEPT, squareCover } from './coverImage'
 
 // "Create playlist" (From scratch / Import) and "Edit details", one dialog.
 
@@ -64,7 +66,20 @@ function Dialog({ state }: { state: DialogState }) {
   const [importName, setImportName] = useState('')
   const spotify = useSpotify()
   const [mine, setMine] = useState<SpotifyPlaylistSummary[] | null>(null)
-  const canSubmit = mode === 'scratch' ? name.trim().length > 0 : !!preview && !reading
+  // Cover: undefined = unchanged, null = back to the song mosaic, a data: URL = a new picture (saved on Create/Save).
+  const [coverDraft, setCoverDraft] = useState<string | null | undefined>(undefined)
+  const [coverError, setCoverError] = useState('')
+  const [saving, setSaving] = useState(false)
+  const shownCover = coverDraft === undefined ? state.edit?.cover : (coverDraft ?? undefined)
+  const pickCover = async (file: File) => {
+    setCoverError('')
+    try {
+      setCoverDraft(await squareCover(file))
+    } catch (e) {
+      setCoverError(e instanceof Error ? e.message : 'That image couldn’t be used.')
+    }
+  }
+  const canSubmit = (mode === 'scratch' ? name.trim().length > 0 : !!preview && !reading) && !saving
 
   // Reads a pasted playlist link by itself (a moment after typing stops).
   useEffect(() => {
@@ -110,7 +125,7 @@ function Dialog({ state }: { state: DialogState }) {
     }
   }, [])
 
-  const submit = () => {
+  const submit = async () => {
     if (!canSubmit) return
     if (mode === 'import' && preview) {
       const p = importPlaylist(preview, link.trim(), importName.trim())
@@ -120,12 +135,24 @@ function Dialog({ state }: { state: DialogState }) {
       state.onCreated?.(p.id)
       return
     }
+    // A new picture is saved first (as a small file); null goes back to the mosaic.
+    let cover: string | null | undefined = coverDraft === null ? null : undefined
+    if (typeof coverDraft === 'string') {
+      setSaving(true)
+      cover = await api.covers.save(coverDraft)
+      setSaving(false)
+      if (!cover) {
+        setCoverError('The picture couldn’t be saved. Try another one.')
+        return
+      }
+    }
     if (state.edit) {
-      playlists.edit(state.edit.id, { name, description })
+      playlists.edit(state.edit.id, { name, description, cover })
       createPlaylistDialog.close()
       return
     }
     const p = playlists.create(name, description)
+    if (cover) playlists.edit(p.id, { cover })
     const n = state.withTracks?.length ? playlists.add(p.id, state.withTracks) : 0
     createPlaylistDialog.close()
     notify({ tone: 'success', title: `Created ${p.name}`, body: n ? `${n} ${n === 1 ? 'song' : 'songs'} added.` : undefined })
@@ -133,7 +160,7 @@ function Dialog({ state }: { state: DialogState }) {
   }
 
   const title = editing ? 'Edit details' : mode === 'scratch' ? 'From scratch' : 'Import'
-  const subtitle = editing ? 'Change the name or description' : mode === 'scratch' ? 'Create a brand new empty playlist' : 'Bring in a playlist from another app'
+  const subtitle = editing ? 'Change the cover, name or description' : mode === 'scratch' ? 'Create a brand new empty playlist' : 'Bring in a playlist from another app'
 
   return (
     <motion.div
@@ -194,8 +221,15 @@ function Dialog({ state }: { state: DialogState }) {
 
           <AnimatePresence mode="wait" initial={false}>
             {mode === 'scratch' ? (
-              <motion.div key="scratch" initial={{ opacity: 0, x: -6 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -6 }} transition={t.fast}>
-                <Field className="mt-4">
+              <motion.div key="scratch" initial={{ opacity: 0, x: -6 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -6 }} transition={t.fast} className="mt-4 flex gap-4">
+                <CoverPicker
+                  src={shownCover}
+                  tracks={state.edit?.tracks ?? state.withTracks ?? []}
+                  onFile={(f) => void pickCover(f)}
+                  onRemove={() => setCoverDraft(null)}
+                />
+                <div className="min-w-0 flex-1">
+                <Field>
                   <input
                     ref={nameRef}
                     value={name}
@@ -248,6 +282,8 @@ function Dialog({ state }: { state: DialogState }) {
                     </motion.button>
                   )}
                 </AnimatePresence>
+                {coverError && <p className="mt-2 text-label text-danger">{coverError}</p>}
+                </div>
               </motion.div>
             ) : (
               <motion.div key="import" initial={{ opacity: 0, x: 6 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 6 }} transition={t.fast}>
@@ -414,5 +450,65 @@ function PickRow({ cover, icon, name, meta, onPick }: { cover?: string; icon?: R
         <span className="block truncate text-meta text-fg-3">{meta}</span>
       </span>
     </button>
+  )
+}
+
+/** The cover square in Create / Edit: click or drop a picture on it; Remove goes back to the song mosaic. */
+function CoverPicker({ src, tracks, onFile, onRemove }: { src?: string; tracks: PlaylistTrack[]; onFile: (f: File) => void; onRemove: () => void }) {
+  const input = useRef<HTMLInputElement>(null)
+  const [over, setOver] = useState(false)
+  return (
+    <div className="flex shrink-0 flex-col items-center gap-1.5">
+      <button
+        type="button"
+        onClick={() => input.current?.click()}
+        onDragOver={(e) => {
+          e.preventDefault()
+          e.stopPropagation()
+          setOver(true)
+        }}
+        onDragLeave={() => setOver(false)}
+        onDrop={(e) => {
+          e.preventDefault()
+          e.stopPropagation()
+          setOver(false)
+          const f = e.dataTransfer.files[0]
+          if (f) onFile(f)
+        }}
+        aria-label="Choose a cover image"
+        title="Choose a cover image"
+        className={cn(
+          'group relative size-[104px] overflow-hidden rounded-md shadow-[0_8px_22px_rgb(0_0_0/0.3)] outline-none ring-1 ring-ink/[0.08] focus-visible:focus-halo',
+          over && 'ring-2 ring-accent'
+        )}
+      >
+        <PlaylistCover cover={src} tracks={tracks} className="size-full" />
+        <span
+          className={cn(
+            'absolute inset-0 flex flex-col items-center justify-center gap-1 bg-black/55 text-white opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100',
+            over && 'opacity-100'
+          )}
+        >
+          <ImagePlus size={20} strokeWidth={1.5} />
+          <span className="text-meta font-medium">{over ? 'Drop it here' : 'Choose image'}</span>
+        </span>
+      </button>
+      {src && (
+        <button type="button" onClick={onRemove} className="text-meta text-fg-3 transition-colors duration-150 hover:text-fg">
+          Remove
+        </button>
+      )}
+      <input
+        ref={input}
+        type="file"
+        accept={COVER_ACCEPT}
+        hidden
+        onChange={(e) => {
+          const f = e.target.files?.[0]
+          e.target.value = ''
+          if (f) onFile(f)
+        }}
+      />
+    </div>
   )
 }

@@ -1,3 +1,4 @@
+import { startDiscordPresence } from '@/features/discord/presence'
 import { installClickSounds } from '@/features/sounds/sounds'
 import { useEffect, type ReactNode } from 'react'
 import { motion } from 'motion/react'
@@ -56,6 +57,7 @@ export function App() {
   useArtworkAccent()
   useEffect(() => {
     startReadiness()
+    startDiscordPresence()
     resumeImports()
   }, [])
 

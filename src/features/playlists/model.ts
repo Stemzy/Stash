@@ -38,6 +38,8 @@ export interface Playlist {
   description: string
   /** Where it was imported from (for Sync later). */
   source?: { service: ImportService; url: string }
+  /** Your own cover image (an app-thumb:// link to a file Stash keeps); otherwise a mosaic of the songs. */
+  cover?: string
   tracks: PlaylistTrack[]
   createdAt: string
   updatedAt: string
@@ -49,6 +51,11 @@ interface State {
 }
 
 export const NAME_MAX = 20
+/** Deletes a cover picture that's no longer used (loaded on demand, so this file also runs in tests). */
+const removeCoverFile = (url: string) => void import('@/shared/api').then(({ api }) => api.covers.remove(url)).catch(() => undefined)
+
+/** A custom cover: a picture Stash saved (app-thumb://t/<id>). */
+export const COVER_URL = /^app-thumb:\/\/t\/[0-9a-f-]{36}$/
 export const DESCRIPTION_MAX = 300
 const TRACKS_MAX = 10_000
 const KEY = 'stash.playlists.v1'
@@ -142,6 +149,7 @@ export function parseState(raw: string | null): State {
               description: str(o.description, DESCRIPTION_MAX),
               tracks: cleanTracks(o.tracks),
               source: cleanSource(o.source),
+              cover: typeof o.cover === 'string' && COVER_URL.test(o.cover) ? o.cover : undefined,
               createdAt: date(o.createdAt),
               updatedAt: date(o.updatedAt)
             }
@@ -208,12 +216,16 @@ export const playlists = {
     return p
   },
 
-  edit(id: string, patch: { name?: string; description?: string }): void {
+  /** `cover`: a saved picture's link, or null to go back to the song mosaic. The old picture file is deleted. */
+  edit(id: string, patch: { name?: string; description?: string; cover?: string | null }): void {
+    const before = playlistsStore.get().playlists.find((x) => x.id === id)?.cover
     update(id, (p) => ({
       ...p,
       name: patch.name !== undefined ? patch.name.trim().slice(0, NAME_MAX) || p.name : p.name,
-      description: patch.description !== undefined ? patch.description.trim().slice(0, DESCRIPTION_MAX) : p.description
+      description: patch.description !== undefined ? patch.description.trim().slice(0, DESCRIPTION_MAX) : p.description,
+      cover: patch.cover === undefined ? p.cover : patch.cover && COVER_URL.test(patch.cover) ? patch.cover : undefined
     }))
+    if (patch.cover !== undefined && before && before !== patch.cover) removeCoverFile(before)
   },
 
   /** A playlist imported from another app, with its songs. */
@@ -234,7 +246,9 @@ export const playlists = {
   },
 
   remove(id: string): void {
+    const cover = playlistsStore.get().playlists.find((x) => x.id === id)?.cover
     playlistsStore.set((s) => ({ ...s, playlists: s.playlists.filter((p) => p.id !== id) }))
+    if (cover) removeCoverFile(cover)
   },
 
   /** Adds songs to the end, skipping ones already in it. Returns how many were added. */

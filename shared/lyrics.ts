@@ -30,6 +30,30 @@ export interface Lyrics {
 
 export type LyricsAnswer = { ok: true; lyrics: Lyrics | null } | { ok: false }
 
+/**
+ * Does this text have actual words? Instrumental placeholders ("♪", "(Instrumental)",
+ * "[Music]", "…") don't count.
+ */
+export function hasWords(text: string | null | undefined): boolean {
+  if (!text) return false
+  const t = text
+    .replace(/[♪♫♬♩🎵🎶]/gu, ' ')
+    .replace(/[([{]?\b(instrumental|music|musical break|interlude|intro|outro|solo|no lyrics)\b[)\]}]?/giu, ' ')
+  return /[\p{L}\p{N}]/u.test(t)
+}
+
+/**
+ * The lines to show in time with the song, or null when there's nothing worth showing:
+ * no timing, timing made for a different length of recording (it would drift), or no
+ * actual words. Placeholder lines ("♪") become instrumental breaks.
+ */
+export function usableLines(lyrics: Lyrics | null | undefined, audioDurationSec?: number): LyricLine[] | null {
+  if (!lyrics?.synced) return null
+  if (audioDurationSec && lyrics.durationSec && Math.abs(audioDurationSec - lyrics.durationSec) > 4) return null
+  if (!lyrics.synced.some((l) => hasWords(l.text))) return null
+  return lyrics.synced.map((l) => (hasWords(l.text) ? l : { t: l.t, text: '' }))
+}
+
 // ---- LRC ------------------------------------------------------------------------
 
 const STAMP = /\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]/g
@@ -253,10 +277,11 @@ export function toLyrics(c: LyricsCandidate, want: Wanted): Lyrics {
   const fits = !want.durationSec || !c.duration || Math.abs(c.duration - want.durationSec) <= 3
   const synced = c.syncedLyrics && fits ? parseLrc(c.syncedLyrics) : null
   const plain = c.plainLyrics?.trim() || (c.syncedLyrics ? parseLrc(c.syncedLyrics).map((l) => l.text).join('\n').trim() : '') || null
+  const words = !!synced?.some((l) => hasWords(l.text))
   return {
-    synced: synced && synced.some((l) => l.text) ? synced : null,
-    plain,
-    instrumental: !!c.instrumental && !c.plainLyrics && !c.syncedLyrics,
+    synced: words ? synced : null,
+    plain: hasWords(plain) ? plain : null,
+    instrumental: (!!c.instrumental || (!words && !hasWords(plain))) && !words,
     durationSec: c.duration ?? undefined,
     source: 'LRCLIB',
     id: typeof c.id === 'number' ? c.id : undefined

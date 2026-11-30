@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import { IPC, type StashApi } from '../shared/ipc-contract'
+import type { DiscordStatus } from '../shared/types/discord'
 
 // The only bridge between the sandboxed renderer and the main process.
 // Never expose ipcRenderer itself.
@@ -88,6 +89,20 @@ const api: StashApi = {
   },
   lyrics: {
     get: (song) => ipcRenderer.invoke(IPC.lyricsGet, song)
+  },
+  covers: {
+    save: (dataUrl) => ipcRenderer.invoke(IPC.coverSave, dataUrl),
+    remove: (url) => ipcRenderer.invoke(IPC.coverRemove, url)
+  },
+  discord: {
+    configure: (c) => ipcRenderer.invoke(IPC.discordConfigure, c),
+    setPresence: (p) => ipcRenderer.invoke(IPC.discordPresence, p),
+    status: () => ipcRenderer.invoke(IPC.discordStatus),
+    onStatus: (cb) => {
+      const fn = (_e: unknown, s: DiscordStatus) => cb(s)
+      ipcRenderer.on(IPC.discordStatusEvent, fn)
+      return () => ipcRenderer.removeListener(IPC.discordStatusEvent, fn)
+    }
   },
   spotify: {
     status: () => ipcRenderer.invoke(IPC.spotifyStatus),

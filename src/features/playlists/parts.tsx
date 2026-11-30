@@ -37,7 +37,26 @@ function FolderMusic() {
  * colour field; playlists get a 2×2 mosaic of their covers (one cover fills the
  * square; none shows a music note).
  */
-export function PlaylistCover({ special, tracks = [], className, iconSize = '38%' }: { special?: SpecialKind; tracks?: PlaylistTrack[]; className?: string; iconSize?: string }) {
+export function PlaylistCover({
+  special,
+  tracks = [],
+  cover,
+  className,
+  iconSize = '38%'
+}: {
+  special?: SpecialKind
+  tracks?: PlaylistTrack[]
+  /** Your own picture: shown instead of the song mosaic. */
+  cover?: string
+  className?: string
+  iconSize?: string
+}) {
+  if (cover)
+    return (
+      <span className={cn('relative block overflow-hidden bg-ink/[0.06]', className)} aria-hidden>
+        <img src={cover} alt="" className="size-full object-cover" draggable={false} />
+      </span>
+    )
   if (special) {
     const s = SPECIAL[special]
     return (
@@ -221,7 +240,7 @@ function PlaylistMenu({ anchor, open, onClose, tracks }: { anchor: React.RefObje
                   onClick={() => addTo(p.id, p.name)}
                   className="flex h-8 w-full items-center gap-2.5 rounded-sm px-2 text-left text-body text-fg transition-colors duration-100 hover:bg-ink/[0.07]"
                 >
-                  <PlaylistCover tracks={p.tracks} className="size-5 shrink-0 rounded-[4px]" iconSize="70%" />
+                  <PlaylistCover tracks={p.tracks} cover={p.cover} className="size-5 shrink-0 rounded-[4px]" iconSize="70%" />
                   <span className="min-w-0 flex-1 truncate">{p.name}</span>
                   {has && <Check size={13} strokeWidth={2} className="shrink-0 text-accent" aria-label="Already added" />}
                 </button>

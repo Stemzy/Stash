@@ -3,7 +3,8 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { ArrowLeft, Clapperboard, FlaskConical, FolderOpen, Music2, Play, Search, Trash2 } from 'lucide-react'
 import type { LibraryItem } from '@shared/types/library'
-import { useLibrary, reloadLibrary, libraryTabStore, useLibraryTab } from '@/features/player/library'
+import { useLibrary, reloadLibrary, libraryTabStore, libraryHomeStore, useLibraryTab } from '@/features/player/library'
+import { useStore } from '@/shared/lib/store'
 import { player, playerStore, usePlayer } from '@/features/player/model'
 import { VideoPlayer } from '@/features/player/VideoPlayer'
 import { jobActions } from '@/entities/job/model'
@@ -48,6 +49,14 @@ export function LibraryPage() {
   const [watching, setWatching] = useState<LibraryItem | null>(null)
   const [toDelete, setToDelete] = useState<LibraryItem | null>(null)
   const [deleting, setDeleting] = useState(false)
+
+  // Library pressed in the sidebar: back to this tab's list (leave the video being watched).
+  const home = useStore(libraryHomeStore)
+  useEffect(() => {
+    if (!home) return
+    setWatching(null)
+    setQuery('')
+  }, [home])
 
   // Re-check files each time the page opens (they may have been moved or deleted).
   useEffect(() => {

@@ -54,6 +54,8 @@ export interface Settings {
   liveBackdrop: boolean
   /** Time-synced lyrics in Now Playing (from LRCLIB). */
   lyrics: boolean
+  /** "Listening to Stash" on Discord while music plays (needs your Discord application's ID). */
+  discord: { enabled: boolean; clientId: string }
   /** The faint illustration behind the whole app. */
   backgroundArt: boolean
   folders: { videos: string; music: string }
@@ -89,6 +91,10 @@ export const settingsStore = createStore<Settings>({
   backdrop: saved.backdrop ?? 'blur',
   liveBackdrop: saved.liveBackdrop ?? true,
   lyrics: saved.lyrics !== false,
+  discord: {
+    enabled: saved.discord?.enabled !== false,
+    clientId: typeof saved.discord?.clientId === 'string' && /^\d{17,20}$/.test(saved.discord.clientId) ? saved.discord.clientId : ''
+  },
   backgroundArt: saved.backgroundArt ?? true,
   folders: { videos: saved.folders?.videos ?? '', music: saved.folders?.music ?? '' },
   concurrency: saved.concurrency ?? 2,
