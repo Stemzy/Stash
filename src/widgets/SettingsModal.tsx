@@ -8,7 +8,8 @@ import { api, isElectron } from '@/shared/api'
 import { createStore, useStore } from '@/shared/lib/store'
 import { cn } from '@/shared/lib/format'
 import { t } from '@/shared/lib/motion'
-import { useSettings, updateSettings, intensityFor, settingsStore, CACHE_SIZES, type BackdropStyle, type PlaybackSettings } from '@/entities/settings/model'
+import { useSettings, updateSettings, intensityFor, settingsStore, CACHE_SIZES, type BackdropStyle, type PlaybackSettings, type PrepMode } from '@/entities/settings/model'
+import type { PrepDiagnostics } from '@shared/types/playback'
 import { THEMES, THEME_ORDER, type ThemeDef, type ThemeId } from '@/entities/settings/themes'
 import { getTheme, useCustomThemes } from '@/entities/settings/customThemes'
 import { themeIdFor } from '@/entities/settings/themeBuild'
@@ -417,6 +418,13 @@ export function SettingsModal() {
       },
       {
         section: 'playback',
+        title: 'Lyrics',
+        body: 'Shows time-synced lyrics in Now Playing when LRCLIB has them. Sends the song’s title, artist and length to lrclib.net.',
+        keywords: 'lyrics karaoke words sing along synced lrclib text',
+        control: <Switch ariaLabel="Lyrics" checked={s.lyrics} onChange={(lyrics) => updateSettings({ lyrics })} />
+      },
+      {
+        section: 'playback',
         title: 'Smart preparation',
         body: 'Checks songs and gets them ready in the background, so they start quickly. Uses a little internet while you browse.',
         keywords: 'smart preparation prefetch preload background ready instant fast playlist stream',
@@ -431,10 +439,55 @@ export function SettingsModal() {
       },
       {
         section: 'playback',
-        title: 'Prepare the playlist you open',
-        body: 'Gets every song of the open playlist ready, top first, so you can jump to any song.',
-        keywords: 'open playlist random access prepare',
-        control: <Switch ariaLabel="Prepare the playlist you open" checked={s.playback.onOpen} onChange={(onOpen) => setPlayback({ onOpen })} />
+        title: 'Prepare active playlist automatically',
+        body: 'Gets every song of the playlist you open ready: songs on screen first, then ones you play often, then the rest.',
+        keywords: 'open active playlist random access prepare automatic',
+        control: <Switch ariaLabel="Prepare active playlist automatically" checked={s.playback.onOpen} onChange={(onOpen) => setPlayback({ onOpen })} />
+      },
+      {
+        section: 'playback',
+        title: 'Preparation mode',
+        body:
+          s.playback.mode === 'efficiency'
+            ? 'Efficiency: one or two songs at a time. Least CPU and internet.'
+            : s.playback.mode === 'performance'
+              ? 'Performance: up to six at a time, for big playlists. Only goes higher while it actually gets faster.'
+              : 'Balanced: two to four at a time.',
+        keywords: 'preparation mode efficiency balanced performance speed workers concurrency large playlist',
+        control: (
+          <SegmentedControl<PrepMode>
+            ariaLabel="Preparation mode"
+            size="sm"
+            value={s.playback.mode}
+            onChange={(mode) => setPlayback({ mode })}
+            options={[
+              { value: 'efficiency', label: 'Efficiency' },
+              { value: 'balanced', label: 'Balanced' },
+              { value: 'performance', label: 'Performance' }
+            ]}
+          />
+        )
+      },
+      {
+        section: 'playback',
+        title: 'Adaptive speed',
+        body: 'Adds songs at a time only while it measurably helps, and slows down when the site limits requests, playback stalls or your CPU is busy.',
+        keywords: 'adaptive concurrency automatic workers throttle rate limit',
+        control: <Switch ariaLabel="Adaptive speed" checked={s.playback.adaptive} onChange={(adaptive) => setPlayback({ adaptive })} />
+      },
+      {
+        section: 'playback',
+        title: 'Continue preparation while browsing',
+        body: 'Keeps getting the playlist ready after you go to another part of Stash.',
+        keywords: 'continue browsing background navigate leave',
+        control: <Switch ariaLabel="Continue preparation while browsing" checked={s.playback.whileBrowsing} onChange={(whileBrowsing) => setPlayback({ whileBrowsing })} />
+      },
+      {
+        section: 'playback',
+        title: 'Pause background preparation',
+        body: 'Songs you play still load. What’s already prepared stays prepared.',
+        keywords: 'pause stop background preparation bandwidth',
+        control: <Switch ariaLabel="Pause background preparation" checked={s.playback.paused} onChange={(paused) => setPlayback({ paused })} />
       },
       {
         section: 'playback',
@@ -482,6 +535,14 @@ export function SettingsModal() {
               keywords: 'timings stats measure debug performance',
               stacked: true,
               control: <PlaybackStatsView />
+            },
+            {
+              section: 'playback' as const,
+              title: 'Preparation diagnostics (development)',
+              body: 'Workers, throughput and what was reused. Songs appear only as short codes.',
+              keywords: 'diagnostics workers throughput queue debug copy',
+              stacked: true,
+              control: <PrepDiagnosticsView />
             }
           ]
         : []),
@@ -758,6 +819,79 @@ function PlaybackStatsView() {
           <span className="tabular text-fg">{v}</span>
         </div>
       ))}
+    </div>
+  )
+}
+
+function PrepDiagnosticsView() {
+  const [x, setX] = useState<PrepDiagnostics | null>(null)
+  useEffect(() => {
+    const load = () => void api.stream.diagnostics().then(setX)
+    load()
+    const id = setInterval(load, 2000)
+    return () => clearInterval(id)
+  }, [])
+  if (!x) return null
+  const ms = (v: number | null) => (v == null ? '–' : `${v} ms`)
+  const r = x.reused
+  const items: [string, string][] = [
+    ['Workers active / allowed', `${x.workersActive} / ${x.workersAllowed}${x.pausedForMs ? ` (paused ${Math.ceil(x.pausedForMs / 1000)} s)` : ''}`],
+    ['Mode', `${x.mode}${x.adaptive ? ', adaptive' : ', fixed'}`],
+    ['Queued / running', `${x.queued} / ${x.running}`],
+    ['Completed', String(x.completed)],
+    ['Average per song', ms(x.avgPrepMs)],
+    ['Songs per minute', x.perMinute == null ? '–' : String(x.perMinute)],
+    ['Songs per yt-dlp run', String(x.songsPerWorker)],
+    ['yt-dlp runs (grouped)', `${x.processes} (${x.groups})`],
+    ['yt-dlp startup, median', ms(x.startupMs)],
+    ['Duplicate jobs avoided', String(x.duplicatesAvoided)],
+    ['Matches reused', String(r.matchesReused)],
+    ['Checks reused', String(r.validationsReused)],
+    ['Addresses reused', String(r.sourcesReused)],
+    ['Expired addresses', String(r.expired)],
+    ['Cache hit rate', x.cacheHitRate == null ? '–' : `${Math.round(x.cacheHitRate * 100)}%`],
+    ['Playback stalls', String(x.rebuffers)],
+    ['Songs remembered', String(r.recordings)],
+    ['Matches remembered', String(r.matches)],
+    ['Addresses saved', String(r.sources)]
+  ]
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="grid grid-cols-2 gap-x-6 gap-y-1 rounded-md border border-ink/[0.07] bg-ink/[0.025] px-3 py-2.5">
+        {items.map(([k, v]) => (
+          <div key={k} className="flex justify-between gap-3 text-label">
+            <span className="text-fg-2">{k}</span>
+            <span className="tabular text-fg">{v}</span>
+          </div>
+        ))}
+      </div>
+      {(x.adjustments.length > 0 || x.recentErrors.length > 0) && (
+        <div className="rounded-md border border-ink/[0.07] bg-ink/[0.025] px-3 py-2.5 text-label text-fg-2">
+          {x.adjustments.map((a, i) => (
+            <p key={`a${i}`} className="tabular">
+              {a.ago}s ago · {a.workers} {a.workers === 1 ? 'worker' : 'workers'} · {a.why}
+            </p>
+          ))}
+          {x.recentErrors.map((e, i) => (
+            <p key={`e${i}`} className="tabular text-fg-3">
+              {e.ago}s ago · song {e.song} · {e.problem}
+            </p>
+          ))}
+        </div>
+      )}
+      <div>
+        <Button
+          size="sm"
+          onClick={async () => {
+            const d = await api.stream.diagnostics()
+            const p = await api.stream.stats()
+            await navigator.clipboard.writeText(JSON.stringify({ at: new Date().toISOString(), preparation: d, playback: p }, null, 2))
+            notify({ tone: 'success', title: 'Diagnostics copied' })
+          }}
+        >
+          Copy diagnostics
+        </Button>
+      </div>
     </div>
   )
 }

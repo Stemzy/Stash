@@ -1,7 +1,7 @@
 {
   "name": "stash",
   "productName": "Stash",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "Stash: download videos and music, keep them in your own library, and find their key and BPM.",
   "main": "./out/main/main.js",
   "private": true,
@@ -13,7 +13,8 @@
     "dist:win": "electron-vite build && electron-builder --win --publish never",
     "postinstall": "install-electron",
     "fetch-binaries": "node scripts/fetch-binaries.mjs",
-    "test": "tsx scripts/tests/mapInfo.test.ts && tsx scripts/tests/audio.test.ts && tsx scripts/tests/video.test.ts && tsx scripts/tests/queue.test.ts && tsx scripts/tests/links.test.ts && tsx scripts/tests/key.test.ts && tsx scripts/tests/prep.test.ts && tsx scripts/tests/tempo.test.ts && tsx scripts/tests/folders.test.ts && tsx scripts/tests/accent.test.ts && tsx scripts/tests/themeMaker.test.ts && tsx scripts/tests/playlists.test.ts && tsx scripts/tests/stream.test.ts && tsx scripts/tests/importParsers.test.ts && tsx scripts/tests/scheduler.test.ts"
+    "bench:prep": "node scripts/bench/prep-benchmark.mjs",
+    "test": "tsx scripts/tests/mapInfo.test.ts && tsx scripts/tests/audio.test.ts && tsx scripts/tests/video.test.ts && tsx scripts/tests/queue.test.ts && tsx scripts/tests/links.test.ts && tsx scripts/tests/key.test.ts && tsx scripts/tests/prep.test.ts && tsx scripts/tests/tempo.test.ts && tsx scripts/tests/folders.test.ts && tsx scripts/tests/accent.test.ts && tsx scripts/tests/themeMaker.test.ts && tsx scripts/tests/playlists.test.ts && tsx scripts/tests/stream.test.ts && tsx scripts/tests/importParsers.test.ts && tsx scripts/tests/scheduler.test.ts && tsx scripts/tests/preparation.test.ts && tsx scripts/tests/lyrics.test.ts"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.3.0",

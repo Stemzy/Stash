@@ -44,5 +44,28 @@ export async function ytdlpJson(extra: string[], target: string, timeoutMs: numb
   }, urgent)
 }
 
+/**
+ * Runs one yt-dlp for several targets (searches or pages); `onJson` gets each
+ * answer as soon as it's printed. Saves starting yt-dlp once per target.
+ */
+export async function ytdlpEach(extra: string[], targets: string[], timeoutMs: number, onJson: (j: Record<string, unknown>) => void, onError?: (line: string) => void): Promise<void> {
+  const tools = await streamTools()
+  await slot(async () => {
+    const args = [...baseArgs(tools), '--dump-json', '--skip-download', '--no-progress', '--ignore-errors', ...extra, '--', ...targets]
+    await run(tools.ytdlp!, args, {
+      timeoutMs,
+      maxStdout: 1,
+      onStderrLine: (line) => /^ERROR:/.test(line) && onError?.(line),
+      onStdoutLine: (line) => {
+        try {
+          onJson(JSON.parse(line) as Record<string, unknown>)
+        } catch {
+          /* not JSON */
+        }
+      }
+    })
+  })
+}
+
 export const str = (v: unknown) => (typeof v === 'string' ? v : undefined)
 export const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)

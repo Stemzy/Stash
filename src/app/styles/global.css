@@ -309,3 +309,34 @@
     --color-selected 0.8s var(--ease-out-soft),
     --focus-halo 0.8s var(--ease-out-soft);
 }
+
+/* Lyrics: the line being sung fills in word by word (--p is set every frame). */
+.lyric-word {
+  --p: 0%;
+  background-image: linear-gradient(
+    90deg,
+    var(--color-fg) calc(var(--p) - 8%),
+    color-mix(in srgb, var(--color-fg) 40%, transparent) calc(var(--p) + 8%)
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.lyrics-scroll {
+  scrollbar-width: none;
+  mask-image: linear-gradient(to bottom, transparent 0, #000 14%, #000 80%, transparent 100%);
+}
+.lyrics-view {
+  /* Lines fade in at the bottom and out at the top; the reading area stays clear. */
+  mask-image: linear-gradient(to bottom, transparent 0, #000 7%, #000 78%, transparent 100%);
+}
+.lyrics-scroll::-webkit-scrollbar {
+  display: none;
+}
+@keyframes lyric-break {
+  0%, 100% { opacity: 0.35; transform: scale(0.92); }
+  50% { opacity: 0.9; transform: scale(1.06); }
+}
+.lyric-break-on {
+  animation: lyric-break 1.6s ease-in-out infinite;
+}

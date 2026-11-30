@@ -42,7 +42,7 @@ function Dialog({ track }: { track: PlaylistTrack }) {
 
   const retry = () => {
     playlists.patchByRef(new Map([[track.ref, (x: PlaylistTrack) => ({ ...x, check: undefined, unmatched: undefined })]]))
-    if (!track.ref.startsWith('sp:')) void api.stream.prepare([track.ref], 2)
+    if (!track.ref.startsWith('sp:')) void api.stream.recheck([track.ref])
     fixMatch.close()
     notify({ tone: 'info', title: 'Checking again…', body: track.title })
   }

@@ -32,7 +32,7 @@ export function importPlaylist(preview: ImportPreview, url: string, name: string
   return p
 }
 
-// Results are applied in batches (one save and one redraw per batch, not per song).
+// Results are applied in batches (one save and one redraw per batch, not per song; under a second apart).
 let patches = new Map<string, (t: PlaylistTrack) => PlaylistTrack>()
 let patchTimer: ReturnType<typeof setTimeout> | undefined
 function flushPatches(): void {
@@ -44,17 +44,21 @@ function flushPatches(): void {
 }
 function queuePatch(ref: string, fn: (t: PlaylistTrack) => PlaylistTrack): void {
   patches.set(ref, fn)
-  if (!patchTimer) patchTimer = setTimeout(flushPatches, 300)
+  if (!patchTimer) patchTimer = setTimeout(flushPatches, 800)
 }
 
 const running = new Set<string>()
-const PARALLEL = 3
+// Requests in flight at once. Stash's side groups searches that arrive together into
+// one yt-dlp process (five each, at most three processes), and answers songs it has
+// already matched (any playlist, any session) without searching.
+const PARALLEL = 15
 
 /** Looks up every not-yet-found Spotify song in a playlist on YouTube. */
 export async function matchPlaylist(id: string): Promise<void> {
   if (running.has(id)) return
   const pending = () => playlistsStore.get().playlists.find((p) => p.id === id)?.tracks.filter((t) => t.ref.startsWith('sp:') && !t.unmatched) ?? []
-  const todo = pending()
+  // The same Spotify song twice in a playlist is looked up once (both copies get the answer).
+  const todo = [...new Map(pending().map((t) => [t.ref, t])).values()]
   if (!todo.length) return
   running.add(id)
   const progress: MatchProgress = { done: 0, total: todo.length, found: 0 }
@@ -69,7 +73,13 @@ export async function matchPlaylist(id: string): Promise<void> {
       if (!t) return
       // Deleted meanwhile (or the playlist was).
       if (!patches.has(t.ref) && !pending().some((x) => x.ref === t.ref)) continue
-      const r = await api.stream.match({ title: t.title, artist: t.artist, durationSec: t.durationSec })
+      const r = await api.stream.match({ title: t.title, artist: t.artist, durationSec: t.durationSec, origin: t.ref })
+      if (!r.ok && r.retryAfterMs) {
+        // YouTube asked to slow down: wait out the pause, then this song again (not a failure).
+        todo.unshift(t)
+        await new Promise((res) => setTimeout(res, Math.min(r.retryAfterMs!, 10 * 60_000)))
+        continue
+      }
       if (!r.ok) {
         // The search itself failed (offline?): leave the song for next time.
         if (++failuresInARow >= 4) stopped = true

@@ -17,7 +17,18 @@ export interface PlaybackSettings {
   lookahead: number
   /** Playback cache size limit, in MB. */
   cacheMB: number
+  /** How hard background preparation works: 1–2, 2–4 or up to 6 workers. */
+  mode: PrepMode
+  /** Let the number of workers follow measured speed, rate limits, CPU and stalls. */
+  adaptive: boolean
+  /** Keep preparing the playlist after you leave it. */
+  whileBrowsing: boolean
+  /** Background preparation paused (songs you play still load). */
+  paused: boolean
 }
+
+export type PrepMode = 'efficiency' | 'balanced' | 'performance'
+export const PREP_MODES: PrepMode[] = ['efficiency', 'balanced', 'performance']
 
 export const CACHE_SIZES = [512, 1024, 2048, 5120, 10240]
 
@@ -29,7 +40,11 @@ function cleanPlayback(v: unknown): PlaybackSettings {
     onImport: o.onImport !== false,
     onOpen: o.onOpen !== false,
     lookahead: n(o.lookahead, (x) => Number.isInteger(x) && x >= 1 && x <= 5, 2),
-    cacheMB: n(o.cacheMB, (x) => CACHE_SIZES.includes(x), 2048)
+    cacheMB: n(o.cacheMB, (x) => CACHE_SIZES.includes(x), 2048),
+    mode: PREP_MODES.includes(o.mode as PrepMode) ? (o.mode as PrepMode) : 'balanced',
+    adaptive: o.adaptive !== false,
+    whileBrowsing: o.whileBrowsing !== false,
+    paused: o.paused === true
   }
 }
 
@@ -37,6 +52,8 @@ export interface Settings {
   backdrop: BackdropStyle
   /** Moving, beat-reactive background while media plays in the Library. */
   liveBackdrop: boolean
+  /** Time-synced lyrics in Now Playing (from LRCLIB). */
+  lyrics: boolean
   /** The faint illustration behind the whole app. */
   backgroundArt: boolean
   folders: { videos: string; music: string }
@@ -71,6 +88,7 @@ const saved = load()
 export const settingsStore = createStore<Settings>({
   backdrop: saved.backdrop ?? 'blur',
   liveBackdrop: saved.liveBackdrop ?? true,
+  lyrics: saved.lyrics !== false,
   backgroundArt: saved.backgroundArt ?? true,
   folders: { videos: saved.folders?.videos ?? '', music: saved.folders?.music ?? '' },
   concurrency: saved.concurrency ?? 2,

@@ -5,6 +5,7 @@ import {
   FlaskConical,
   ListMusic,
   Maximize,
+  MicVocal,
   Minimize,
   Music2,
   Pause,
@@ -30,11 +31,16 @@ import { libraryTabStore, useLibrary } from './library'
 import { LikeButton } from '@/features/playlists/parts'
 import { LoadingRing } from './LoadingRing'
 import { trackFromItem } from '@/features/playlists/model'
+import { useLyrics } from '@/features/lyrics/model'
+import { LyricsView } from '@/features/lyrics/LyricsView'
+import { useSettings } from '@/entities/settings/model'
 
 // Full-window "Now Playing": big artwork, the song, full controls and your Music
 // list beside it, over the flowing light from the cover. Esc or the arrow closes it.
+// When the song has lyrics, they take the right side (the player stacks on the left);
+// the lyrics and the list take turns there.
 
-export const nowPlayingStore = createStore<{ open: boolean; list: boolean }>({ open: false, list: true })
+export const nowPlayingStore = createStore<{ open: boolean; list: boolean; lyrics: boolean }>({ open: false, list: true, lyrics: true })
 export const useNowPlaying = () => useStore(nowPlayingStore)
 
 export const nowPlaying = {
@@ -50,7 +56,8 @@ export const nowPlaying = {
     if (libraryTabStore.get() !== 'playlists') libraryTabStore.set('audio')
     navigate('library')
   },
-  toggleList: () => nowPlayingStore.set((s) => ({ ...s, list: !s.list }))
+  toggleList: () => nowPlayingStore.set((s) => ({ ...s, list: !s.list || s.lyrics, lyrics: false })),
+  toggleLyrics: () => nowPlayingStore.set((s) => ({ ...s, lyrics: !s.lyrics, list: s.lyrics ? s.list : false }))
 }
 
 // Close by itself if the music stops for good (song deleted, player closed).
@@ -81,6 +88,12 @@ export function NowPlaying() {
   const listName = s.queue.length ? (s.queueName ?? 'Music') : 'Music'
   const [full, toggleFull] = useFullscreen()
   const track = s.current
+  const settings = useSettings()
+  const lyr = useLyrics(settings.lyrics ? track : null)
+  const hasLyrics = lyr?.status === 'ready'
+  const showLyrics = hasLyrics && np.lyrics
+  const showList = np.list && !showLyrics
+  const stacked = showList || showLyrics
 
   useEffect(() => {
     if (!np.open) return
@@ -118,7 +131,12 @@ export function NowPlaying() {
           {/* Top bar */}
           <div className="flex h-12 shrink-0 items-center justify-end px-3">
             <div className="flex items-center gap-1">
-              <RoundButton label={np.list ? 'Hide list' : 'Show list'} onClick={nowPlaying.toggleList} active={np.list}>
+              {hasLyrics && (
+                <RoundButton label={showLyrics ? 'Hide lyrics' : 'Show lyrics'} onClick={nowPlaying.toggleLyrics} active={showLyrics}>
+                  <MicVocal size={16} strokeWidth={1.75} />
+                </RoundButton>
+              )}
+              <RoundButton label={showList ? 'Hide list' : 'Show list'} onClick={nowPlaying.toggleList} active={showList}>
                 <ListMusic size={16} strokeWidth={1.75} />
               </RoundButton>
               <RoundButton label={full ? 'Exit full screen (F)' : 'Full screen (F)'} onClick={toggleFull}>
@@ -131,94 +149,43 @@ export function NowPlaying() {
           </div>
 
           <div className="flex min-h-0 flex-1">
-            {/* Stage: stacked when the list is open, side by side when it isn't */}
-            <div className="flex min-w-0 flex-1 items-center justify-center overflow-hidden px-8 pb-10">
-              <motion.div layout transition={t.panel} className={cn('flex items-center', np.list ? 'flex-col gap-7' : 'gap-10')}>
-                <Cover src={track.thumbnailUrl} title={track.title} size={np.list ? 'min(38vh, 340px)' : 'min(34vh, 300px)'} />
-                <div className="w-[min(440px,80vw)]">
-                  <div className="flex items-start gap-3">
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-[22px] font-semibold leading-tight tracking-tight" title={track.title}>
-                        {track.title}
-                      </p>
-                      <p className="mt-1 truncate text-body text-fg-2">{track.creator ?? track.extractor}</p>
-                    </div>
-                    <LikeButton track={trackFromItem(track)} size={17} className="mt-0.5 size-8" />
-                    {!track.id.includes(':') && (
-                    <button
-                      onClick={() => {
-                        labActions.setTool('key')
-                        void labActions.openLibrary(track.id)
-                        nowPlaying.close()
-                        navigate('lab')
-                      }}
-                      title="Find the key and BPM of this song in LAB"
-                      className={cn(
-                        'mt-0.5 flex h-8 shrink-0 items-center gap-1.5 rounded-sm border border-ink/[0.12] bg-ink/[0.06] px-2.5 text-label font-medium text-fg-2',
-                        'transition-[background-color,color] duration-150 hover:bg-ink/[0.1] hover:text-fg'
-                      )}
-                    >
-                      <FlaskConical size={13} strokeWidth={1.75} />
-                      LAB
-                    </button>
-                    )}
-                  </div>
-
-                  <div>
-                    {/* Progress */}
-                    <div className="mt-5">
-                      <Scrubber value={s.time} max={s.duration} step={5} ariaLabel="Seek" onCommit={player.seek} />
-                      <div className="tabular mt-1.5 flex justify-between text-meta text-fg-3">
-                        <span>{s.loading && s.time < 0.5 ? 'Loading…' : formatDuration(s.time)}</span>
-                        <span>{formatDuration(s.duration || undefined)}</span>
-                      </div>
-                    </div>
-
-                    {/* Transport: shuffle, back, play, next, repeat */}
-                    <div className="mt-3 flex items-center justify-center gap-4">
-                      <RoundButton label={s.shuffle ? 'Shuffle: on' : 'Shuffle: off'} onClick={player.toggleShuffle} active={s.shuffle} dot>
-                        <Shuffle size={16} strokeWidth={1.75} />
-                      </RoundButton>
-                      <RoundButton label="Previous" onClick={player.previous}>
-                        <SkipBack size={18} strokeWidth={1.75} fill="currentColor" />
-                      </RoundButton>
-                      <button
-                        aria-label={s.loading ? 'Loading' : s.playing ? 'Pause' : 'Play'}
-                        aria-busy={s.loading || undefined}
-                        title={s.loading ? 'Getting the song ready…' : s.playing ? 'Pause (Space)' : 'Play (Space)'}
-                        onClick={player.toggle}
-                        className="relative flex size-12 items-center justify-center rounded-full bg-fg text-[var(--color-base)] shadow-[0_2px_10px_rgb(0_0_0/0.35)] transition-[background-color,transform] duration-150 hover:bg-fg/90 active:scale-[0.94]"
-                      >
-                        {s.playing ? (
-                          <Pause size={20} strokeWidth={0} fill="currentColor" />
-                        ) : (
-                          <Play size={20} strokeWidth={0} fill="currentColor" className="translate-x-[1.5px]" />
-                        )}
-                        <LoadingRing show={s.loading} size={48} />
-                      </button>
-                      <RoundButton label="Next" onClick={player.next} disabled={!player.hasNext()}>
-                        <SkipForward size={18} strokeWidth={1.75} fill="currentColor" />
-                      </RoundButton>
-                      <RoundButton
-                        label={s.repeat === 'one' ? 'Repeat: this song' : s.repeat === 'all' ? 'Repeat: all' : 'Repeat: off'}
-                        onClick={player.cycleRepeat}
-                        active={s.repeat !== 'off'}
-                        dot
-                      >
-                        {s.repeat === 'one' ? <Repeat1 size={16} strokeWidth={1.75} /> : <Repeat size={16} strokeWidth={1.75} />}
-                      </RoundButton>
-                    </div>
-
-                    {/* Volume */}
-                    <VolumeRow />
+            {showLyrics && lyr?.status === 'ready' ? (
+              // Lyrics mode: its own full-width composition (centred, up to 2400 px on ultrawide screens). Margin 10.5% · artwork and controls 28.5% ·
+              // gap 12% · lyrics from 51% · margin 6% (shares of the window, so it scales with it).
+              <motion.div
+                key={`lyrics-${track.id}`}
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.2 }}
+                className="relative mx-auto grid min-h-0 w-full min-w-0 max-w-[2400px] flex-1 grid-cols-[10.5%_minmax(0,28.5%)_12%_minmax(0,1fr)_6%]"
+              >
+                {/* A soft darkening behind the lyrics for readability (no panel, no hard edge). */}
+                <div className="pointer-events-none absolute inset-y-0 right-0 w-[62%] bg-[radial-gradient(ellipse_70%_60%_at_45%_45%,rgb(0_0_0/0.16),transparent_75%)]" />
+                <div className="col-start-2 flex min-h-0 justify-center pt-[5vh]">
+                  {/* As wide as the column, but never so tall that the controls fall off a short window. */}
+                  <div className="flex w-[min(100%,calc(94vh-372px),820px)] min-w-[240px] flex-col gap-6">
+                    <Cover src={track.thumbnailUrl} title={track.title} size="100%" />
+                    <TrackPanel track={track} wide />
                   </div>
                 </div>
+                <section className="relative col-start-4 min-h-0">
+                  <LyricsView lyrics={lyr.lyrics} audioDuration={s.duration} />
+                </section>
               </motion.div>
-            </div>
+            ) : (
+              <div className="flex min-w-0 flex-1 items-center justify-center overflow-hidden px-8 pb-10">
+                {/* Stage: stacked when the list is open, side by side when it isn't */}
+                <motion.div layout transition={t.panel} className={cn('flex items-center', stacked ? 'flex-col gap-7' : 'gap-10')}>
+                  <Cover src={track.thumbnailUrl} title={track.title} size={stacked ? 'min(38vh, 340px)' : 'min(34vh, 300px)'} />
+                  <TrackPanel track={track} />
+                </motion.div>
+              </div>
+            )}
 
             {/* Your Music list */}
             <AnimatePresence initial={false}>
-              {np.list && (
+              {showList && (
                 <motion.aside
                   key="list"
                   initial={{ width: 0, opacity: 0 }}
@@ -239,13 +206,98 @@ export function NowPlaying() {
   )
 }
 
+/** The song, timeline, transport and volume (under or beside the artwork). `wide`: as wide as its column. */
+function TrackPanel({ track, wide }: { track: LibraryItem; wide?: boolean }) {
+  const s = usePlayer()
+  return (
+    <div className={wide ? 'w-full' : 'w-[min(440px,80vw)]'}>
+      <div className="flex items-start gap-3">
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-[22px] font-semibold leading-tight tracking-tight" title={track.title}>
+            {track.title}
+          </p>
+          <p className="mt-1 truncate text-body text-fg-2">{track.creator ?? track.extractor}</p>
+        </div>
+        <LikeButton track={trackFromItem(track)} size={17} className="mt-0.5 size-8" />
+        {!track.id.includes(':') && (
+        <button
+          onClick={() => {
+            labActions.setTool('key')
+            void labActions.openLibrary(track.id)
+            nowPlaying.close()
+            navigate('lab')
+          }}
+          title="Find the key and BPM of this song in LAB"
+          className={cn(
+            'mt-0.5 flex h-8 shrink-0 items-center gap-1.5 rounded-sm border border-ink/[0.12] bg-ink/[0.06] px-2.5 text-label font-medium text-fg-2',
+            'transition-[background-color,color] duration-150 hover:bg-ink/[0.1] hover:text-fg'
+          )}
+        >
+          <FlaskConical size={13} strokeWidth={1.75} />
+          LAB
+        </button>
+        )}
+      </div>
+
+      <div>
+        {/* Progress */}
+        <div className="mt-5">
+          <Scrubber value={s.time} max={s.duration} step={5} ariaLabel="Seek" onCommit={player.seek} />
+          <div className="tabular mt-1.5 flex justify-between text-meta text-fg-3">
+            <span>{s.loading && s.time < 0.5 ? 'Loading…' : formatDuration(s.time)}</span>
+            <span>{formatDuration(s.duration || undefined)}</span>
+          </div>
+        </div>
+
+        {/* Transport: shuffle, back, play, next, repeat */}
+        <div className="mt-3 flex items-center justify-center gap-4">
+          <RoundButton label={s.shuffle ? 'Shuffle: on' : 'Shuffle: off'} onClick={player.toggleShuffle} active={s.shuffle} dot>
+            <Shuffle size={16} strokeWidth={1.75} />
+          </RoundButton>
+          <RoundButton label="Previous" onClick={player.previous}>
+            <SkipBack size={18} strokeWidth={1.75} fill="currentColor" />
+          </RoundButton>
+          <button
+            aria-label={s.loading ? 'Loading' : s.playing ? 'Pause' : 'Play'}
+            aria-busy={s.loading || undefined}
+            title={s.loading ? 'Getting the song ready…' : s.playing ? 'Pause (Space)' : 'Play (Space)'}
+            onClick={player.toggle}
+            className="relative flex size-12 items-center justify-center rounded-full bg-fg text-[var(--color-base)] shadow-[0_2px_10px_rgb(0_0_0/0.35)] transition-[background-color,transform] duration-150 hover:bg-fg/90 active:scale-[0.94]"
+          >
+            {s.playing ? (
+              <Pause size={20} strokeWidth={0} fill="currentColor" />
+            ) : (
+              <Play size={20} strokeWidth={0} fill="currentColor" className="translate-x-[1.5px]" />
+            )}
+            <LoadingRing show={s.loading} size={48} />
+          </button>
+          <RoundButton label="Next" onClick={player.next} disabled={!player.hasNext()}>
+            <SkipForward size={18} strokeWidth={1.75} fill="currentColor" />
+          </RoundButton>
+          <RoundButton
+            label={s.repeat === 'one' ? 'Repeat: this song' : s.repeat === 'all' ? 'Repeat: all' : 'Repeat: off'}
+            onClick={player.cycleRepeat}
+            active={s.repeat !== 'off'}
+            dot
+          >
+            {s.repeat === 'one' ? <Repeat1 size={16} strokeWidth={1.75} /> : <Repeat size={16} strokeWidth={1.75} />}
+          </RoundButton>
+        </div>
+
+        {/* Volume */}
+        <VolumeRow />
+      </div>
+    </div>
+  )
+}
+
 function Cover({ src, title, size }: { src?: string; title: string; size: string }) {
   return (
     <motion.div
       layout
       transition={t.panel}
       className="relative shrink-0 overflow-hidden rounded-md bg-ink/[0.06] shadow-[0_18px_50px_rgb(0_0_0/0.45)] ring-1 ring-ink/[0.1]"
-      style={{ width: size, height: size }}
+      style={size === '100%' ? { width: '100%', aspectRatio: '1 / 1' } : { width: size, height: size }}
     >
       {src ? (
         <img src={src} alt={`Artwork for ${title}`} className="size-full object-cover" draggable={false} />

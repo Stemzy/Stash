@@ -67,7 +67,13 @@ const fallback: StashApi = {
     cacheUsage: async () => ({ bytes: 0, songs: 0, limitBytes: 2 * 1024 ** 3, persistentSongs: 0 }),
     clearCache: async () => undefined,
     stats: async () => ({ requests: 0, cacheHits: 0, bufferHits: 0, direct: 0, filled: 0, lookups: 0, lookupMedianMs: null, buffersStarted: 0, duplicatesAvoided: 0, failures: 0, firstByteMedianMs: null, firstByteP95Ms: null, processes: 0 }),
-    why: async () => null
+    why: async () => null,
+    diagnostics: async () => ({ mode: 'balanced', adaptive: true, workersAllowed: 0, workersActive: 0, pausedForMs: 0, queued: 0, running: 0, completed: 0, avgPrepMs: null, perMinute: null, songsPerWorker: 1, processes: 0, groups: 0, startupMs: null, duplicatesAvoided: 0, reused: { matchesReused: 0, validationsReused: 0, sourcesRestored: 0, sourcesReused: 0, expired: 0, writes: 0, recordings: 0, matches: 0, sources: 0 }, cacheHitRate: null, rebuffers: 0, recentErrors: [], adjustments: [] }),
+    rebuffer: async () => undefined,
+    recheck: async () => undefined
+  },
+  lyrics: {
+    get: async () => ({ ok: true, lyrics: null })
   },
   spotify: {
     status: async () => ({ clientId: null, connected: false, user: null, signingIn: false, redirectUri: 'http://127.0.0.1:43821/callback' }),

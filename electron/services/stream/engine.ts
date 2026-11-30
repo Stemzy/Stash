@@ -1,30 +1,38 @@
 import { app, net, protocol, webContents } from 'electron'
 import { createHash } from 'node:crypto'
 import { createReadStream, rmSync } from 'node:fs'
-import { mkdir, open, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdir, open, readdir, rename, rm, stat } from 'node:fs/promises'
+import { cpus, tmpdir } from 'node:os'
 import { extname, join } from 'node:path'
 import { Readable } from 'node:stream'
 import { STREAM_SCHEME, classifyStreamError, isStreamRef, sourceUrl, type StreamProblem } from '../../../shared/stream'
-import type { PlaybackStats, PrepPriority, StreamStatus } from '../../../shared/types/playback'
+import type { PlaybackStats, PrepDiagnostics, PrepPriority, StreamStatus } from '../../../shared/types/playback'
 import { TEMP_NAME } from '../../lib/paths'
 import { run } from '../runner/runner'
 import { baseArgs } from '../extractor/extractor'
 import { streamTools, str, ytdlpJson } from './ytdlp'
-import { Scheduler } from './scheduler'
+import { Cancelled, Scheduler } from './scheduler'
+import { Adaptive, type PrepMode } from './adaptive'
+import { RecordingIndex } from './recording-index'
 
 // The Playlist Preparation Engine: everything needed to play a streamed song
 // (YouTube, SoundCloud), moved away from the moment you press play.
 //
-//   lookup  yt-dlp finds the song's audio address and checks it plays (the
-//           "validation"). Kept in memory until the address expires.
-//   buffer  yt-dlp fetches the audio into a playback buffer. Playback can start
-//           while it's still arriving (the file is read as it grows).
+// Stages of a song (each only done when it's needed):
+//   matched     it has an upload (yt:/sc:)                       — the playlist
+//   validated   that upload played the last time it was checked  — recording index (kept 14 days)
+//   ready       yt-dlp found its audio address (fresh)           — memory + index (until it expires)
+//   cached      its audio is on disk (session buffer / cache)    — this file
 //
-// One scheduler runs all of it, by priority (P0 = the song you clicked … P5 =
-// idle validation). The same work is never done twice at once: a second request
-// joins the first and can raise its priority. Background work is limited to two
-// jobs so the song you pick is never stuck behind it.
+// Doing less work comes first:
+//   • Addresses and validations are kept across restarts in one recording index
+//     shared by every playlist, so reopening a playlist only redoes what expired.
+//   • Background lookups are handed out several at a time to one yt-dlp process
+//     (a "group"): starting yt-dlp costs about a second and a half each time, and
+//     one process also keeps YouTube's player code and connections between songs.
+//   • A song you click never waits for a group: it gets its own, immediate lookup.
+// Then throughput: the number of background workers adapts (see adaptive.ts),
+// and never pushes past a site's limits.
 //
 // Where audio may be kept: providers whose terms restrict caching (YouTube,
 // SoundCloud) only get a session buffer, emptied when Stash closes. A provider
@@ -42,17 +50,31 @@ const CACHE_POLICY: Record<string, 'session' | 'persistent'> = { yt: 'session', 
 
 const SESSION_DIR = () => join(tmpdir(), TEMP_NAME, 'playback-buffer')
 const PERSIST_DIR = () => join(app.getPath('userData'), 'playback-cache')
-const INFO_DIR = () => join(tmpdir(), TEMP_NAME, 'playback-info')
+const LEGACY_INFO_DIR = () => join(tmpdir(), TEMP_NAME, 'playback-info')
 const CORS = { 'Access-Control-Allow-Origin': '*' }
 const DEV = !app.isPackaged || process.env.STASH_TIMING === '1'
 
+/** Songs per yt-dlp process for background lookups (1 = one process per song, the old way). */
+const GROUP_SIZE = Math.max(1, Math.min(10, Number(process.env.STASH_PREP_BATCH ?? 5) || 5))
+/** Benchmarks: a fixed number of background workers. */
+const FIXED_WORKERS = Number(process.env.STASH_PREP_WORKERS ?? 0)
+
 // ---- settings (sent by the app) --------------------------------------------------
 
-const config = { smart: true, limitBytes: 2 * 1024 ** 3 }
-export function configure(c: { smart?: unknown; limitMB?: unknown }): void {
+const config = { smart: true, paused: false, limitBytes: 2 * 1024 ** 3 }
+const adaptive = new Adaptive()
+if (FIXED_WORKERS > 0) adaptive.force(FIXED_WORKERS)
+const MODES: PrepMode[] = ['efficiency', 'balanced', 'performance']
+
+export function configure(c: { smart?: unknown; limitMB?: unknown; mode?: unknown; adaptive?: unknown; paused?: unknown }): void {
   if (typeof c.smart === 'boolean') config.smart = c.smart
+  if (typeof c.paused === 'boolean') config.paused = c.paused
   if (typeof c.limitMB === 'number' && c.limitMB >= 256 && c.limitMB <= 50_000) config.limitBytes = c.limitMB * 1024 ** 2
+  if (!FIXED_WORKERS && typeof c.mode === 'string' && (MODES as string[]).includes(c.mode))
+    adaptive.configure(c.mode as PrepMode, typeof c.adaptive === 'boolean' ? c.adaptive : true)
   if (!config.smart) cancelBackground(new Set())
+  applyWorkers()
+  pump() // e.g. un-paused: start what's waiting
   void trim()
 }
 
@@ -86,10 +108,15 @@ const lookups = new Map<string, Lookup>()
 const buffers = new Map<string, Fill>()
 const problems = new Map<string, { problem: StreamProblem; at: number }>()
 let playing: string | null = null
+let index: RecordingIndex | null = null
+const idx = () => (index ??= new RecordingIndex(join(app.getPath('userData'), 'playback-index')))
+/** The shared recording index (matches, validations, saved addresses). */
+export const recordingIndex = idx
 
 const keyOf = (ref: string) => createHash('sha1').update(ref).digest('hex').slice(0, 20)
 const site = (ref: string) => ref.slice(0, 2)
 const HOPELESS: StreamProblem[] = ['age', 'region', 'removed', 'private', 'premium']
+const isHopeless = (p: unknown): p is StreamProblem => HOPELESS.includes(p as StreamProblem)
 
 class StreamError extends Error {
   constructor(public problem: StreamProblem) {
@@ -112,14 +139,45 @@ function emit(s: StreamStatus): void {
     }, 250)
 }
 
-// ---- measurements (development) ---------------------------------------------------------
+// ---- measurements ------------------------------------------------------------------------
 
-const stats = { requests: 0, cacheHits: 0, bufferHits: 0, direct: 0, filled: 0, lookups: 0, lookupMs: [] as number[], buffers: 0, dedup: 0, failures: 0, startMs: [] as number[], processes: 0 }
+const stats = {
+  requests: 0,
+  cacheHits: 0,
+  bufferHits: 0,
+  direct: 0,
+  filled: 0,
+  lookups: 0,
+  lookupMs: [] as number[],
+  buffers: 0,
+  failures: 0,
+  startMs: [] as number[],
+  processes: 0,
+  groups: 0,
+  /** Background songs finished, with when, for throughput. */
+  finished: [] as number[],
+  prepMs: [] as number[],
+  /** Time from starting a group worker to its first answer, minus the typical gap between answers ≈ startup cost. */
+  startupMs: [] as number[],
+  rebuffers: 0,
+  errors: [] as { at: number; song: string; problem: StreamProblem }[]
+}
+const push = (xs: number[], v: number, max = 500) => {
+  xs.push(v)
+  if (xs.length > max) xs.shift()
+}
 const quantile = (xs: number[], p: number) => {
   if (!xs.length) return null
   const s = [...xs].sort((a, b) => a - b)
   return s[Math.min(s.length - 1, Math.ceil(p * s.length) - 1)]!
 }
+const short = (ref: string) => keyOf(ref).slice(0, 6) // never the address or the song itself
+const log = (msg: string) => DEV && console.log(`[playback] ${msg}`)
+function noteError(ref: string, problem: StreamProblem): void {
+  stats.errors.push({ at: Date.now(), song: short(ref), problem })
+  if (stats.errors.length > 12) stats.errors.shift()
+}
+
 export function playbackStats(): PlaybackStats {
   return {
     requests: stats.requests,
@@ -137,8 +195,36 @@ export function playbackStats(): PlaybackStats {
     processes: stats.processes
   }
 }
-const short = (ref: string) => keyOf(ref).slice(0, 6) // never the address or the song itself
-const log = (msg: string) => DEV && console.log(`[playback] ${msg}`)
+
+export function diagnostics(): PrepDiagnostics {
+  const c = scheduler.counts()
+  const now = Date.now()
+  const recent = stats.finished.filter((t) => now - t < 5 * 60_000)
+  const span = recent.length > 1 ? Math.max(now - recent[0]!, 10_000) : 0
+  const ix = idx()
+  return {
+    mode: adaptive.currentMode,
+    adaptive: adaptive.isAdaptive,
+    workersAllowed: adaptive.allowed(),
+    workersActive: c.workers,
+    pausedForMs: Math.max(0, adaptive.pausedUntil - now),
+    queued: c.queued,
+    running: c.running,
+    completed: scheduler.completed,
+    avgPrepMs: stats.prepMs.length ? Math.round(stats.prepMs.reduce((a, b) => a + b, 0) / stats.prepMs.length) : null,
+    perMinute: span ? +((recent.length / span) * 60_000).toFixed(1) : null,
+    songsPerWorker: GROUP_SIZE,
+    processes: stats.processes,
+    groups: stats.groups,
+    startupMs: quantile(stats.startupMs, 0.5),
+    duplicatesAvoided: scheduler.duplicatesAvoided,
+    reused: { ...ix.stats, ...ix.size() },
+    cacheHitRate: stats.requests ? +((stats.cacheHits + stats.bufferHits) / stats.requests).toFixed(2) : null,
+    rebuffers: stats.rebuffers,
+    recentErrors: stats.errors.map((e) => ({ ago: Math.round((now - e.at) / 1000), song: e.song, problem: e.problem })),
+    adjustments: adaptive.events.slice(-8).map((e) => ({ ago: Math.round((now - e.at) / 1000), workers: e.slots, why: e.why }))
+  }
+}
 
 // ---- direct-streaming health (per site, time-limited) ------------------------------------
 
@@ -149,15 +235,44 @@ const directOk = (ref: string) => (badUntil[site(ref)] ?? 0) < Date.now()
 // ---- the scheduler ------------------------------------------------------------------------
 
 const scheduler = new Scheduler({
-  background: 2,
+  background: adaptive.allowed(),
   foreground: 3,
-  enabled: () => config.smart,
+  enabled: () => config.smart && !config.paused,
   // A clicked song whose audio is already arriving no longer needs background work held back.
-  released: (key) => key.startsWith('buffer:') && !!buffers.get(key.slice(7))?.path
+  released: (key) => key.startsWith('buffer:') && !!buffers.get(key.slice(7))?.path,
+  agingMs: 90_000
 })
-const schedule = <T,>(kind: 'lookup' | 'buffer', ref: string, priority: PrepPriority, work: () => Promise<T>) => scheduler.run(`${kind}:${ref}`, ref, priority, work)
+const schedule = <T,>(kind: string, ref: string, priority: PrepPriority, work: () => Promise<T>, group?: string) => scheduler.run(`${kind}:${ref}`, ref, priority, work, group)
 const pump = () => scheduler.pump()
 const cancelBackground = (keep: Set<string>) => void scheduler.cancelBackground(keep)
+
+let unpauseTimer: ReturnType<typeof setTimeout> | undefined
+function applyWorkers(): void {
+  scheduler.setBackground(adaptive.allowed())
+  clearTimeout(unpauseTimer)
+  const wait = adaptive.pausedUntil - Date.now()
+  if (wait > 0) unpauseTimer = setTimeout(applyWorkers, wait + 50)
+}
+
+// CPU check while background work runs (every 5 s).
+let lastCpu = cpus().map((c) => c.times)
+setInterval(() => {
+  const now = cpus().map((c) => c.times)
+  let busy = 0
+  let total = 0
+  now.forEach((t, i) => {
+    const p = lastCpu[i] ?? t
+    const d = (k: keyof typeof t) => t[k] - p[k]
+    const all = d('user') + d('nice') + d('sys') + d('idle') + d('irq')
+    total += all
+    busy += all - d('idle')
+  })
+  lastCpu = now
+  if (total > 0 && scheduler.counts().workers > 0) {
+    adaptive.cpu(busy / total)
+    applyWorkers()
+  }
+}, 5000).unref()
 
 // ---- lookup -----------------------------------------------------------------------------------
 
@@ -177,18 +292,100 @@ function expiryOf(url: string, ref: string): number {
   const now = Date.now()
   const m = url.match(/[?&]expire=(\d{9,11})/)
   const fromUrl = m ? Number(m[1]) * 1000 - 5 * 60_000 : 0
-  const cap = now + (ref.startsWith('sc:') ? 20 : 120) * 60_000
+  // YouTube's addresses say when they expire (usually ~6 h); kept up to 5 h, 5 min short of that.
+  const cap = now + (ref.startsWith('sc:') ? 20 : 300) * 60_000
   return fromUrl > now ? Math.min(fromUrl, cap) : cap
 }
 
+/** Big parts of yt-dlp's info we never need (captions, thumbnails, every other format…). */
+const HEAVY = ['automatic_captions', 'subtitles', 'thumbnails', 'heatmap', 'chapters', 'description', 'tags', 'categories', 'requested_subtitles', '_format_sort_fields']
+/** yt-dlp's info, trimmed to the chosen format: a few KB instead of up to a megabyte. Still loadable by yt-dlp. */
+export function slimInfo(info: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(info)) if (!HEAVY.includes(k)) out[k] = v
+  const chosen = new Set(String(info.format_id ?? '').split('+'))
+  if (Array.isArray(info.formats)) out.formats = (info.formats as Record<string, unknown>[]).filter((f) => chosen.has(String(f?.format_id)))
+  if (Array.isArray(info.requested_formats)) out.requested_formats = info.requested_formats
+  return out
+}
+
+function toLookup(info: Record<string, unknown>, ref: string, expires?: number): Lookup | null {
+  const url = str(info.url)
+  if (!url || !/^https:\/\//.test(url)) return null
+  const size = typeof info.filesize === 'number' && info.filesize > 0 ? info.filesize : undefined
+  return {
+    url,
+    headers: cleanHeaders(info.http_headers),
+    hls: /m3u8/.test(str(info.protocol) ?? ''),
+    ext: (str(info.ext) ?? 'm4a').replace(/[^a-z0-9]/gi, '').slice(0, 5) || 'm4a',
+    size,
+    expires: expires ?? expiryOf(url, ref),
+    at: Date.now()
+  }
+}
+
+/** A lookup that just succeeded: remember it (memory + index) and say so. */
+function accept(ref: string, info: Record<string, unknown>, startedAt: number): Lookup {
+  const l = toLookup(info, ref)
+  if (!l) throw new StreamError('unknown')
+  const key = keyOf(ref)
+  idx().saveSource(key, { expires: l.expires, info: slimInfo(info) })
+  l.infoFile = idx().sourceFile(key)
+  if (lookups.size > 3000) lookups.delete(lookups.keys().next().value!)
+  lookups.set(ref, l)
+  problems.delete(ref)
+  idx().setVerdict(ref, 'ok')
+  const ms = Date.now() - startedAt
+  push(stats.lookupMs, ms)
+  log(`lookup ${short(ref)} ${ms}ms`)
+  emit({ ref, state: buffers.get(ref)?.complete ? 'cached' : 'ready' })
+  return l
+}
+
+/** A lookup that failed: remember why (age-restricted and the like for days, passing trouble only briefly). */
+function reject(ref: string, problem: StreamProblem, startedAt: number): StreamError {
+  problems.set(ref, { problem, at: Date.now() })
+  if (isHopeless(problem)) idx().setVerdict(ref, problem)
+  noteError(ref, problem)
+  emit({ ref, state: isHopeless(problem) ? 'unavailable' : 'temporary', problem })
+  log(`lookup ${short(ref)} failed (${problem}) after ${Date.now() - startedAt}ms`)
+  return new StreamError(problem)
+}
+
+/** A saved, still valid address from an earlier session. */
+function restored(ref: string): Lookup | null {
+  const s = idx().source(keyOf(ref))
+  if (!s) return null
+  const l = toLookup(s.info, ref, s.expires)
+  if (!l) return null
+  l.infoFile = idx().sourceFile(keyOf(ref))
+  lookups.set(ref, l)
+  idx().stats.sourcesReused++
+  return l
+}
+
+const freshLookup = (ref: string): Lookup | null => {
+  const hit = lookups.get(ref)
+  if (hit && hit.expires > Date.now()) return hit
+  return restored(ref)
+}
+
+const isRateLimit = (p: StreamProblem, msg = '') => p === 'bot' || /429|too many requests/i.test(msg)
+
 /** The song's audio address (fresh), looking it up if needed. Also validates the song. */
 function lookup(ref: string, priority: PrepPriority): Promise<Lookup> {
-  const hit = lookups.get(ref)
-  if (hit && hit.expires > Date.now()) return Promise.resolve(hit)
+  const have = freshLookup(ref)
+  if (have) return Promise.resolve(have)
   const known = problems.get(ref)
   // A song we know can't play (age-restricted, removed…) isn't looked up again for a while.
-  if (known && HOPELESS.includes(known.problem) && Date.now() - known.at < 30 * 60_000) return Promise.reject(new StreamError(known.problem))
-  return schedule('lookup', ref, priority, async () => {
+  if (known && isHopeless(known.problem) && Date.now() - known.at < 30 * 60_000) return Promise.reject(new StreamError(known.problem))
+  const verdict = idx().verdict(ref)
+  if (priority >= 2 && isHopeless(verdict)) {
+    idx().stats.validationsReused++
+    emit({ ref, state: 'unavailable', problem: verdict })
+    return Promise.reject(new StreamError(verdict))
+  }
+  const work = async () => {
     const page = sourceUrl(ref)
     if (!page) throw new StreamError('unknown')
     emit({ ref, state: 'working' })
@@ -199,40 +396,149 @@ function lookup(ref: string, priority: PrepPriority): Promise<Lookup> {
     try {
       info = await ytdlpJson(['--no-playlist', '-f', formatFor(ref)], page, 45_000, undefined, true)
     } catch (e) {
-      const problem = classifyStreamError(e instanceof Error ? e.message : '')
-      problems.set(ref, { problem, at: Date.now() })
-      emit({ ref, state: HOPELESS.includes(problem) ? 'unavailable' : 'temporary', problem })
-      log(`lookup ${short(ref)} failed (${problem}) after ${Date.now() - t}ms`)
-      throw new StreamError(problem)
+      const msg = e instanceof Error ? e.message : ''
+      const problem = classifyStreamError(msg)
+      if (priority >= 2) finishedOne(Date.now() - t, false, isRateLimit(problem, msg))
+      throw reject(ref, problem, t)
     }
-    const url = str(info.url)
-    if (!url || !/^https:\/\//.test(url)) throw new StreamError('unknown')
-    const size = typeof info.filesize === 'number' && info.filesize > 0 ? info.filesize : undefined
-    const l: Lookup = {
-      url,
-      headers: cleanHeaders(info.http_headers),
-      hls: /m3u8/.test(str(info.protocol) ?? ''),
-      ext: (str(info.ext) ?? 'm4a').replace(/[^a-z0-9]/gi, '').slice(0, 5) || 'm4a',
-      size,
-      expires: expiryOf(url, ref),
-      at: Date.now()
+    if (priority >= 2) finishedOne(Date.now() - t, true)
+    return accept(ref, info, t)
+  }
+  // A song you asked for doesn't wait for a group worker to get to it.
+  if (priority <= 1 && scheduler.inBatch(`lookup:${ref}`)) {
+    const grouped = schedule('lookup', ref, priority, () => Promise.reject(new Error('joined')))
+    return Promise.any([schedule('lookup1', ref, priority, work), grouped]).catch((e: AggregateError) => {
+      throw e.errors?.[0] ?? e
+    })
+  }
+  return schedule('lookup', ref, priority, work, ref.startsWith('yt:') && GROUP_SIZE > 1 ? 'yt' : undefined).then(
+    (l) => l,
+    (e) => {
+      if (priority >= 2 && !(e instanceof StreamError) && !(e instanceof Cancelled)) retryLater(ref)
+      throw e
     }
-    try {
-      await mkdir(INFO_DIR(), { recursive: true })
-      l.infoFile = join(INFO_DIR(), `${keyOf(ref)}.json`)
-      await writeFile(l.infoFile, JSON.stringify(info), 'utf8')
-    } catch {
-      l.infoFile = undefined
+  )
+}
+
+/** A background song is done (ok or not): for throughput, and for the worker count. */
+function finishedOne(ms: number, ok: boolean, rateLimited = false): void {
+  push(stats.finished, Date.now(), 2000)
+  if (ok) push(stats.prepMs, ms)
+  adaptive.record(ok, rateLimited)
+  applyWorkers()
+}
+
+// Group worker: one yt-dlp process looks up several YouTube songs, one after another,
+// and each answer is used as soon as it's printed.
+scheduler.defineGroup('yt', {
+  size: () => GROUP_SIZE,
+  exec: async (all, done, signal) => {
+    // Ready by now some other way (e.g. you played it): nothing to do for those.
+    const refs = all.filter((r) => {
+      const l = freshLookup(r)
+      if (l) done(r, { ok: true, value: l })
+      return !l
+    })
+    if (!refs.length) return
+    const tools = await streamTools()
+    const urls = refs.map((r) => sourceUrl(r)).filter((u): u is string => !!u)
+    const byId = new Map(refs.map((r) => [r.slice(3), r]))
+    const answered = new Set<string>()
+    const t0 = Date.now()
+    const answerTimes: number[] = []
+    let last = t0
+    stats.processes++
+    stats.groups++
+    stats.lookups += refs.length
+    for (const r of refs) emit({ ref: r, state: 'working' })
+    /** Marks a song answered; returns when this answer's work began (the previous answer). */
+    const answer = (ref: string) => {
+      answered.add(ref)
+      const began = last
+      last = Date.now()
+      answerTimes.push(last - began)
+      return began
     }
-    if (lookups.size > 2000) lookups.delete(lookups.keys().next().value!)
-    lookups.set(ref, l)
-    problems.delete(ref)
-    const ms = Date.now() - t
-    stats.lookupMs.push(ms)
-    log(`lookup ${short(ref)} ${ms}ms`)
-    emit({ ref, state: buffers.get(ref)?.complete ? 'cached' : 'ready' })
-    return l
-  })
+    // Stopped from outside (playlist closed), or by itself as soon as the site says to slow down.
+    const stop = new AbortController()
+    signal.addEventListener('abort', () => stop.abort(), { once: true })
+    let limitedHere = false
+    const r = await run(tools.ytdlp!, [...baseArgs(tools), '--dump-json', '--skip-download', '--no-progress', '--no-playlist', '--ignore-errors', '-f', formatFor(refs[0]!), '--', ...urls], {
+      signal: stop.signal,
+      timeoutMs: 45_000 * refs.length,
+      maxStdout: 1,
+      onStdoutLine: (line) => {
+        let info: Record<string, unknown>
+        try {
+          info = JSON.parse(line) as Record<string, unknown>
+        } catch {
+          return
+        }
+        const ref = byId.get(String(info.id))
+        if (!ref || answered.has(ref)) return
+        const began = answer(ref)
+        try {
+          const l = accept(ref, info, began)
+          finishedOne(Date.now() - began, true)
+          done(ref, { ok: true, value: l })
+        } catch (e) {
+          done(ref, { ok: false, error: e })
+        }
+      },
+      onStderrLine: (line) => {
+        const m = line.match(/^ERROR: \[[^\]]+\] ([A-Za-z0-9_-]{11}): (.*)$/)
+        const ref = m ? byId.get(m[1]!) : undefined
+        if (!ref || answered.has(ref)) return
+        const began = answer(ref)
+        const problem = classifyStreamError(m![2]!)
+        const limited = isRateLimit(problem, m![2]!)
+        finishedOne(Date.now() - began, false, limited)
+        done(ref, { ok: false, error: reject(ref, problem, began) })
+        if (limited) {
+          limitedHere = true
+          retryLater(ref)
+          stop.abort()
+        }
+      }
+    })
+    if (answerTimes.length > 2) {
+      const gaps = answerTimes.slice(1).sort((a, b) => a - b)
+      push(stats.startupMs, Math.max(0, answerTimes[0]! - gaps[Math.floor(gaps.length / 2)]!), 100)
+    }
+    // Songs it never got to (stopped, timed out, crashed): passing trouble, tried again later.
+    for (const ref of refs)
+      if (!answered.has(ref)) {
+        if (signal.aborted) emit({ ref, state: lookups.has(ref) ? 'ready' : 'idle' })
+        else {
+          const problem: StreamProblem = limitedHere ? 'blocked' : r.timedOut ? 'network' : classifyStreamError(r.stderrTail.join('\n'))
+          done(ref, { ok: false, error: reject(ref, isHopeless(problem) ? 'unknown' : problem, t0) })
+          retryLater(ref)
+        }
+      }
+  }
+})
+
+// Passing failures in the playlist you're looking at are tried again (twice at most), after a pause.
+const active = { refs: new Set<string>() }
+const attempts = new Map<string, number>()
+let retryTimer: ReturnType<typeof setTimeout> | undefined
+const retryQueue = new Set<string>()
+function retryLater(ref: string): void {
+  const n = attempts.get(ref) ?? 0
+  if (n >= 2 || !active.refs.has(ref)) return
+  attempts.set(ref, n + 1)
+  retryQueue.add(ref)
+  if (retryTimer) return
+  retryTimer = setTimeout(
+    () => {
+      retryTimer = undefined
+      const refs = [...retryQueue].filter((r) => active.refs.has(r))
+      retryQueue.clear()
+      for (const r of refs) problems.delete(r)
+      prepare(refs, 5)
+    },
+    Math.max(30_000, adaptive.pausedUntil - Date.now() + 1000)
+  )
 }
 
 // ---- buffers (session buffer / persistent cache) -------------------------------------------------
@@ -249,10 +555,11 @@ async function startBuffer(ref: string, priority: PrepPriority): Promise<Fill> {
   return schedule('buffer', ref, priority, async () => {
     const page = sourceUrl(ref)
     if (!page) throw new StreamError('unknown')
-    const l = await lookup(ref, priority).catch((e: unknown) => {
-      if (e instanceof StreamError && HOPELESS.includes(e.problem)) throw e
-      return null
-    })
+    // Already looked up (or saved from earlier): yt-dlp reuses that. If not, one yt-dlp
+    // run looks the song up and fetches it (a separate lookup first would cost another start).
+    const known = problems.get(ref)
+    if (known && isHopeless(known.problem) && Date.now() - known.at < 30 * 60_000) throw new StreamError(known.problem)
+    const l = freshLookup(ref)
     const dir = dirFor(ref)
     await mkdir(dir, { recursive: true })
     const key = keyOf(ref)
@@ -272,16 +579,41 @@ async function startBuffer(ref: string, priority: PrepPriority): Promise<Fill> {
     done.catch(() => undefined)
     const b: Fill = { ref, path: '', ext: l?.ext ?? 'm4a', size: l?.size, complete: false, persistent: dir === PERSIST_DIR(), lastUsed: Date.now(), done }
 
-    const attempt = async (args: string[]) => {
+    const attempt = async (args: string[], onInfo?: (info: Record<string, unknown>) => void) => {
       stats.processes++
-      return run(tools.ytdlp!, args, { timeoutMs: 180_000 })
+      return run(tools.ytdlp!, args, {
+        timeoutMs: 180_000,
+        maxStdout: 1,
+        // The song's details, printed before the download starts (the same as a lookup).
+        onStdoutLine: onInfo
+          ? (line) => {
+              try {
+                onInfo(JSON.parse(line) as Record<string, unknown>)
+              } catch {
+                /* not the JSON line */
+              }
+            }
+          : undefined
+      })
+    }
+    const t0 = Date.now()
+    const learned = (info: Record<string, unknown>) => {
+      try {
+        const nl = accept(ref, info, t0)
+        if (!b.complete && !b.size) b.size = nl.size
+        b.ext = nl.ext
+      } catch {
+        /* no usable address: the download still goes on */
+      }
     }
     const fill = (async () => {
       // Reuse the lookup (skips several seconds); otherwise a fresh one.
       let r = l?.infoFile ? await attempt([...common, '--load-info-json', l.infoFile]) : null
       if (!r || r.code !== 0) {
         b.size = undefined // a fresh lookup may pick a different file
-        r = await attempt([...common, '--', page])
+        if (l) lookups.delete(ref)
+        stats.lookups++
+        r = await attempt([...common, '--dump-json', '--no-simulate', '--', page], learned)
       }
       if (r.code !== 0) throw new StreamError(classifyStreamError(r.stderrTail.join('\n') || (r.timedOut ? 'timed out' : '')))
       const file = (await readdir(dir)).find((f) => f.startsWith(`${key}.dl.`))
@@ -301,7 +633,11 @@ async function startBuffer(ref: string, priority: PrepPriority): Promise<Fill> {
     fill.then(settle, (e) => {
       b.failed = e instanceof StreamError ? e.problem : 'unknown'
       buffers.delete(ref)
-      emit({ ref, state: HOPELESS.includes(b.failed) ? 'unavailable' : 'temporary', problem: b.failed })
+      if (isHopeless(b.failed)) {
+        problems.set(ref, { problem: b.failed, at: Date.now() })
+        idx().setVerdict(ref, b.failed)
+      }
+      emit({ ref, state: isHopeless(b.failed) ? 'unavailable' : 'temporary', problem: b.failed })
       fail(e)
     })
     buffers.set(ref, b)
@@ -378,11 +714,12 @@ export async function clearCache(): Promise<void> {
   }
 }
 
-/** On start: drop leftovers of interrupted fills; re-register complete persistent files. */
+/** On start: load the recording index; drop leftovers of interrupted fills; re-register complete persistent files. */
 async function restore(): Promise<void> {
+  idx().load()
   try {
     rmSync(SESSION_DIR(), { recursive: true, force: true })
-    rmSync(INFO_DIR(), { recursive: true, force: true })
+    rmSync(LEGACY_INFO_DIR(), { recursive: true, force: true })
   } catch {
     /* in use */
   }
@@ -404,11 +741,14 @@ async function restore(): Promise<void> {
 }
 const persistentFiles = new Map<string, { path: string; size: number; ext: string }>()
 
-/** Empties the session buffer (on quit; synchronous so it finishes before exit). */
+/** On quit: stop workers, save the index, empty the session buffer (synchronous so it finishes before exit). */
 export function clearSessionBuffer(): void {
+  config.smart = false
+  scheduler.stopAll()
+  idx().flush()
   try {
     rmSync(SESSION_DIR(), { recursive: true, force: true })
-    rmSync(INFO_DIR(), { recursive: true, force: true })
+    rmSync(LEGACY_INFO_DIR(), { recursive: true, force: true })
   } catch {
     /* in use */
   }
@@ -567,6 +907,7 @@ async function serve(ref: string, range: string | null): Promise<{ res: Response
   return { res: nb.complete ? await fileResponse(nb.path, nb.ext, range) : growingResponse(nb, range), path: 'fill' }
 }
 
+
 /** Must run after `app.whenReady()`. */
 export function handleStreamScheme(): void {
   void restore()
@@ -580,22 +921,26 @@ export function handleStreamScheme(): void {
     if (!isStreamRef(ref)) return new Response(null, { status: 404 })
     const t = Date.now()
     stats.requests++
+    const first = !req.headers.get('range') || /^bytes=0-/.test(req.headers.get('range') ?? '')
+    if (first && playing !== ref) idx().played(ref)
     playing = ref
     if (process.env.STASH_TRACE) console.log(`[playback] request ${short(ref)} range=${req.headers.get('range') ?? 'none'}`)
     try {
       const { res, path } = await serve(ref, req.headers.get('range'))
       problems.delete(ref)
-      if (!req.headers.get('range') || /^bytes=0-/.test(req.headers.get('range') ?? '')) {
-        stats.startMs.push(Date.now() - t)
+      if (first) {
+        push(stats.startMs, Date.now() - t)
         log(`play ${short(ref)} via ${path}: answered in ${Date.now() - t}ms`)
       }
       return res
     } catch (e) {
       const problem = e instanceof StreamError ? e.problem : 'unknown'
       problems.set(ref, { problem, at: Date.now() })
+      if (isHopeless(problem)) idx().setVerdict(ref, problem)
       stats.failures++
+      noteError(ref, problem)
       log(`play ${short(ref)} failed (${problem}) after ${Date.now() - t}ms`)
-      emit({ ref, state: HOPELESS.includes(problem) ? 'unavailable' : 'temporary', problem })
+      emit({ ref, state: isHopeless(problem) ? 'unavailable' : 'temporary', problem })
       return new Response(null, { status: 502 })
     }
   })
@@ -610,36 +955,100 @@ export function streamProblem(ref: string): StreamProblem | null {
 
 /**
  * Prepares songs at a priority. P0–P1 also fill the buffer (the very next song
- * starts at once); P2–P5 look the song up and validate it.
+ * starts at once); P2–P6 look the song up (which validates it too). Songs that
+ * are already looked up, or known not to play, cost nothing.
  */
 export function prepare(refs: string[], priority: PrepPriority): void {
-  for (const ref of refs.slice(0, 2000)) {
+  for (const ref of refs.slice(0, 5000)) {
     if (!isStreamRef(ref)) continue
     if (buffers.get(ref)?.complete) {
       emit({ ref, state: 'cached' })
       continue
     }
     if (priority <= 1) void startBuffer(ref, priority).catch(() => undefined)
+    else if ((lookups.get(ref)?.expires ?? 0) > Date.now()) continue // already looked up (the app knows)
+    else if ((scheduler.priorityOf(`lookup:${ref}`) ?? 99) <= priority) continue // already on its way, as soon or sooner
+    else if (restored(ref)) emit({ ref, state: 'ready' })
     else void lookup(ref, priority).catch(() => undefined)
   }
 }
 
-/** The playlist on screen: prepare it (P4) and drop queued background work for anything else. */
-export function setActive(refs: string[]): void {
-  const keep = new Set(refs.filter(isStreamRef))
-  cancelBackground(keep)
-  prepare([...keep], 4)
+/**
+ * The playlist you're looking at, and (optionally) the one you used before it.
+ *   active playlist   songs you've played recently first (P4), the rest in order (P5)
+ *   other playlist    only songs never checked, validated at the lowest priority (P6);
+ *                     their audio addresses would expire before you got to them, so
+ *                     nothing more is done ahead of time
+ * Queued work for anything else is dropped.
+ */
+export function setActive(refs: string[], others: string[] = []): void {
+  const list = [...new Set(refs.filter(isStreamRef))]
+  const rest = [...new Set(others.filter(isStreamRef))].filter((r) => !list.includes(r))
+  active.refs = new Set(list)
+  cancelBackground(new Set([...list, ...rest]))
+  const ix = idx()
+  const recent = list
+    .filter((r) => ix.rec(r)?.lp)
+    .sort((a, b) => (ix.rec(b)!.lp ?? 0) - (ix.rec(a)!.lp ?? 0))
+    .slice(0, 40)
+  const recentSet = new Set(recent)
+  prepare(recent, 4)
+  prepare(
+    list.filter((r) => !recentSet.has(r)),
+    5
+  )
+  const unchecked = rest.filter((r) => !ix.verdict(r)).slice(0, 500)
+  for (const r of rest) if (ix.verdict(r)) idx().stats.validationsReused++
+  prepare(unchecked, 6)
 }
 
 /** Current readiness of some songs (for the indicator when a playlist opens). */
 export function readiness(refs: string[]): StreamStatus[] {
+  const ix = idx()
   return refs.filter(isStreamRef).map((ref) => {
     const b = buffers.get(ref)
     const p = problems.get(ref)
     if (b?.complete) return { ref, state: 'cached' }
-    if (p) return { ref, state: HOPELESS.includes(p.problem) ? 'unavailable' : 'temporary', problem: p.problem }
-    if ((lookups.get(ref)?.expires ?? 0) > Date.now()) return { ref, state: 'ready' }
-    if (scheduler.has(`lookup:${ref}`) || scheduler.has(`buffer:${ref}`)) return { ref, state: 'working' }
+    if (p) return { ref, state: isHopeless(p.problem) ? 'unavailable' : 'temporary', problem: p.problem }
+    if ((lookups.get(ref)?.expires ?? 0) > Date.now() || ix.hasSource(keyOf(ref))) return { ref, state: 'ready' }
+    if (scheduler.has(`lookup:${ref}`) || scheduler.has(`lookup1:${ref}`) || scheduler.has(`buffer:${ref}`)) return { ref, state: 'working' }
+    const v = ix.verdict(ref)
+    if (v === 'ok') return { ref, state: 'checked' }
+    if (isHopeless(v)) return { ref, state: 'unavailable', problem: v }
     return { ref, state: 'idle' }
   })
+}
+
+/**
+ * The site asked Stash to slow down (429, "confirm you're not a bot"): matching and
+ * preparation share one pause (1 min, doubling up to 10 while it keeps happening).
+ */
+export function noteRateLimit(): void {
+  adaptive.record(false, true)
+  applyWorkers()
+}
+
+/** Until when everything that asks YouTube for something should wait (0 = no pause). */
+export function rateLimitedUntil(): number {
+  return adaptive.pausedUntil > Date.now() ? adaptive.pausedUntil : 0
+}
+
+/** "Check again": forget what's known about these songs and look them up now. */
+export function recheck(refs: string[]): void {
+  for (const ref of refs.filter(isStreamRef).slice(0, 50)) {
+    problems.delete(ref)
+    lookups.delete(ref)
+    idx().clearVerdict(ref)
+    idx().dropSource(keyOf(ref))
+    void lookup(ref, 2).catch(() => undefined)
+  }
+}
+
+/** Playback stalled while songs were being prepared: background work backs off. */
+export function reportRebuffer(): void {
+  stats.rebuffers++
+  if (scheduler.counts().workers > 0) {
+    adaptive.rebuffer()
+    applyWorkers()
+  }
 }

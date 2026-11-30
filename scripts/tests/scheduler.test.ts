@@ -54,8 +54,8 @@ async function main() {
     }
     await Promise.all([s.run('x5', 'x5', 5, job('p5')), s.run('x4a', 'x4a', 4, job('p4a')), s.run('x4b', 'x4b', 4, job('p4b')), s.run('x2', 'x2', 2, job('p2')), s.run('x3', 'x3', 3, job('p3'))])
     assert.equal(peak, 2, 'at most two background jobs at once')
-    // The first two fill the free slots straight away; after that, the most urgent go first.
-    assert.deepEqual(order.slice(2), ['p2', 'p3', 'p4b'])
+    // Requests made together start strictly by priority.
+    assert.deepEqual(order, ['p2', 'p3', 'p4a', 'p4b', 'p5'])
   }
 
   // 3. A clicked song holds background work back until its audio is arriving.

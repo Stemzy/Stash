@@ -19,8 +19,9 @@ import { playTracks, prepare, resolve, type TrackState } from './play'
 import { matchPlaylist, retryNotFound, useMatchProgress } from './importer'
 import { RefreshCw, Wrench } from 'lucide-react'
 import { PROBLEM_SHORT } from '@shared/stream'
-import { useSettings } from '@/entities/settings/model'
-import { refreshReadiness, streamRefs, useReadiness } from './readiness'
+import { settingsStore, useSettings } from '@/entities/settings/model'
+import type { ReadyState } from '@shared/types/playback'
+import { notePlaylistOpened, otherPlaylistRefs, preparedPerMinute, readyStore, refreshReadiness, streamRefs, useReadiness } from './readiness'
 import { fixMatch } from './FixMatchDialog'
 import { api } from '@/shared/api'
 
@@ -280,20 +281,68 @@ export function PlaylistPage() {
   const notFound = rows.filter((r) => r.state === 'notfound').length
   const finding = rows.filter((r) => r.state === 'finding').length
 
-  // Opening a playlist prepares all of it in the background (top first), and again
-  // whenever its songs change (e.g. as imported songs get matched).
+  // Opening a playlist prepares all of it in the background: songs on screen first,
+  // then ones you've played recently, then the rest in order. Again (shortly after)
+  // whenever its songs change, e.g. as imported songs get matched.
   const refs = useMemo(() => streamRefs(tracks), [tracks])
   const refsKey = refs.join('|')
   const { playback } = useSettings()
+  const auto = playback.smart && playback.onOpen
+  const sentFor = useRef('')
   useEffect(() => {
     if (!refs.length) return
     void refreshReadiness(refs)
-    if (playback.smart && playback.onOpen) void api.stream.setActive(refs)
+    if (!auto) return
+    const key = id ?? ''
+    const send = () => {
+      sentFor.current = key
+      void api.stream.setActive(refs, otherPlaylistRefs(key))
+    }
+    if (sentFor.current !== key) {
+      notePlaylistOpened(key)
+      send()
+      return
+    }
+    const timer = setTimeout(send, 600)
+    return () => clearTimeout(timer)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [refsKey, playback.smart, playback.onOpen])
+  }, [refsKey, auto])
+  // Leaving the playlist: keep going, unless "Continue preparation while browsing" is off.
+  useEffect(
+    () => () => {
+      sentFor.current = ''
+      if (!settingsStore.get().playback.whileBrowsing) void api.stream.setActive([])
+    },
+    [id]
+  )
+  // Songs on screen go first (P3), checked again as you scroll.
+  const listRef = useRef<HTMLDivElement>(null)
+  const shownRef = useRef(shown)
+  shownRef.current = shown
+  useEffect(() => {
+    if (!auto) return
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const check = () => {
+      timer = undefined
+      const want = visibleRefs(listRef.current, shownRef.current)
+      const st = readyStore.get()
+      const todo = want.filter((r) => !['ready', 'cached', 'unavailable', 'working'].includes(st[r] ?? ''))
+      if (todo.length) void api.stream.prepare(todo, 3)
+    }
+    const onScroll = () => {
+      if (!timer) timer = setTimeout(check, 300)
+    }
+    timer = setTimeout(check, 350)
+    document.addEventListener('scroll', onScroll, true)
+    return () => {
+      document.removeEventListener('scroll', onScroll, true)
+      clearTimeout(timer)
+    }
+  }, [refsKey, auto])
   const ready = useReadiness()
-  const readyCount = refs.filter((r) => ready[r] === 'ready' || ready[r] === 'cached').length
-  const preparing = playback.smart && refs.length > 0 && readyCount < refs.length && refs.some((r) => ready[r] === 'working' || ready[r] === 'idle' || ready[r] === undefined)
+  const prep = prepSummary(tracks, refs, ready)
+  const preparing = playback.smart && refs.length > 0 && prep.remaining > 0
+  const eta = preparing && !playback.paused ? etaText(prep.remaining) : null
 
   if (!id || (!isLiked && !pl)) return null
   const name = isLiked ? 'Liked Songs' : pl!.name
@@ -357,17 +406,18 @@ export function PlaylistPage() {
               </span>
               <span className="tabular shrink-0 text-label text-fg-2">
                 {progress.done} of {progress.total}
+                {prep.ready > 0 && <span className="text-fg-3"> · {prep.ready} ready</span>}
               </span>
             </>
           ) : preparing ? (
             <>
-              <RefreshCw size={14} strokeWidth={1.75} className="shrink-0 animate-spin text-fg-3 [animation-duration:1.8s]" />
-              <span className="shrink-0 text-label text-fg-2">Preparing playlist</span>
+              <RefreshCw size={14} strokeWidth={1.75} className={cn('shrink-0 text-fg-3', !playback.paused && 'animate-spin [animation-duration:1.8s]')} />
+              <span className="shrink-0 text-label text-fg-2">{playback.paused ? 'Preparation paused' : 'Preparing playlist'}</span>
               <span className="relative h-1 flex-1 overflow-hidden rounded-full bg-ink/[0.08]">
-                <motion.span className="absolute inset-y-0 left-0 rounded-full bg-fg-3" animate={{ width: `${(readyCount / refs.length) * 100}%` }} transition={t.panel} />
+                <motion.span className="absolute inset-y-0 left-0 rounded-full bg-fg-3" animate={{ width: `${(prep.ready / refs.length) * 100}%` }} transition={t.panel} />
               </span>
-              <span className="tabular shrink-0 text-label text-fg-3">
-                {readyCount}/{refs.length} ready
+              <span className="tabular shrink-0 text-label text-fg-3" title={prep.checked ? `${prep.checked} more played fine last time and are being looked up again.` : undefined}>
+                {[`${prep.ready}/${refs.length} ready`, refs.length < tracks.length ? `${refs.length}/${tracks.length} matched` : '', prep.unavailable ? `${prep.unavailable} unavailable` : '', eta ?? ''].filter(Boolean).join(' · ')}
               </span>
             </>
           ) : pl && finding > 0 ? (
@@ -402,7 +452,8 @@ export function PlaylistPage() {
         ) : shown.length === 0 ? (
           <EmptyState compact icon={<Search size={18} strokeWidth={1.5} />} title="No matches" body="Try another search." />
         ) : (
-          <div className="flex flex-col border-t border-line pt-1">
+          // Rows off screen are skipped by layout and paint (each keeps its 60 px place), so long playlists stay smooth.
+          <div ref={listRef} className="flex flex-col border-t border-line pt-1 [&>*]:[contain-intrinsic-size:auto_60px] [&>*]:[content-visibility:auto]">
             {shown.map(({ track, item, state }, idx) => {
               const isCurrent = !!item && music.current?.id === item.id
               return (
@@ -638,4 +689,54 @@ function AddSongsDialog({ open, playlist, onClose }: { open: boolean; playlist: 
       )}
     </AnimatePresence>
   )
+}
+
+// ---- preparation indicator ---------------------------------------------------------
+
+/** Where a playlist's songs stand. Songs that can't play or failed for now don't hold it up. */
+function prepSummary(tracks: PlaylistTrack[], refs: string[], ready: Record<string, ReadyState>) {
+  const c = { ready: 0, unavailable: 0, checked: 0, remaining: 0 }
+  const failed = new Set(tracks.filter((t) => t.check?.ok === false).map((t) => t.ref))
+  for (const r of refs) {
+    const s = ready[r]
+    if (s === 'ready' || s === 'cached') c.ready++
+    else if (s === 'unavailable' || failed.has(r)) c.unavailable++
+    else if (s === 'temporary') continue
+    else {
+      if (s === 'checked') c.checked++
+      c.remaining++
+    }
+  }
+  return c
+}
+
+/** "about 3 min left", from measured speed only (nothing until there's enough to go on). */
+function etaText(remaining: number): string | null {
+  const perMin = preparedPerMinute()
+  if (!perMin || remaining < 3) return null
+  const min = remaining / perMin
+  return min < 1 ? 'under a minute left' : `about ${Math.ceil(min)} min left`
+}
+
+/** The streamed songs whose rows are on screen (rows are in order, so a quick search finds the first). */
+function visibleRefs(list: HTMLDivElement | null, shown: { track: PlaylistTrack }[]): string[] {
+  if (!list) return []
+  const rows = list.children
+  const n = Math.min(rows.length, shown.length)
+  if (!n) return []
+  let lo = 0
+  let hi = n - 1
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1
+    if (rows[mid]!.getBoundingClientRect().bottom < 0) lo = mid + 1
+    else hi = mid
+  }
+  const out: string[] = []
+  const bottom = window.innerHeight
+  for (let i = lo; i < n && out.length < 40; i++) {
+    if (rows[i]!.getBoundingClientRect().top > bottom) break
+    const ref = shown[i]!.track.ref
+    if (ref.startsWith('yt:') || ref.startsWith('sc:')) out.push(ref)
+  }
+  return out
 }

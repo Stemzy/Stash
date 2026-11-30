@@ -5,8 +5,9 @@ import type { AnalyzeResult, AppUpdateStatus, ToolStatus, ToolUpdateProgress, To
 import type { AudioJobRequest, DownloadJob, VideoJobRequest } from './types/job'
 import type { LibraryItem } from './types/library'
 import type { ImportResult, StreamProblem } from './stream'
+import type { LyricsAnswer } from './lyrics'
 import type { SpotifyPlaylistSummary, SpotifyStatus } from './types/accounts'
-import type { CacheUsage, PlaybackStats, PrepPriority, StreamStatus } from './types/playback'
+import type { CacheUsage, PlaybackStats, PrepDiagnostics, PrepPriority, StreamStatus } from './types/playback'
 import type { ExportDone, ExportSettings, KeyAnalysis, TempoAnalysis, LabOpened, LabProgress, LabResult, LabUserMeta, PeakReading, PrepSettings, PreviewRender, TrimRegion, WaveformData, WaveSlice } from './types/lab'
 
 export const IPC = {
@@ -53,6 +54,10 @@ export const IPC = {
   streamClearCache: 'stream:clear-cache',
   streamStats: 'stream:stats',
   streamWhy: 'stream:why',
+  streamDiagnostics: 'stream:diagnostics',
+  streamRebuffer: 'stream:rebuffer',
+  streamRecheck: 'stream:recheck',
+  lyricsGet: 'lyrics:get',
   spotifyStatus: 'spotify:status',
   spotifyConnect: 'spotify:connect',
   spotifyCancel: 'spotify:cancel',
@@ -149,21 +154,32 @@ export interface StashApi {
     /** Reads a pasted playlist link (YouTube, YouTube Music, SoundCloud, Spotify) into songs. */
     readPlaylist(url: string): Promise<ImportResult>
     /** Finds a song on YouTube. ok:false = the search itself failed (try again later). */
-    match(song: { title: string; artist?: string; durationSec?: number }, exclude?: string[]): Promise<{ ok: true; match: { ref: string; artworkUrl: string; alts: string[] } | null } | { ok: false }>
-    /** Prepares songs at a priority (0 = clicked … 5 = idle). 0–1 also fetch the audio. */
+    match(song: { title: string; artist?: string; durationSec?: number; origin?: string }, exclude?: string[]): Promise<{ ok: true; match: { ref: string; artworkUrl: string; alts: string[] } | null } | { ok: false; retryAfterMs?: number }>
+    /** Prepares songs at a priority (0 = clicked … 6 = other playlists). 0–1 also fetch the audio. */
     prepare(refs: string[], priority: PrepPriority): Promise<void>
-    /** The playlist on screen: prepare all of it; drop queued background work for others. */
-    setActive(refs: string[]): Promise<void>
+    /** The playlist on screen (and the one used before it, validated only): drop queued background work for others. */
+    setActive(refs: string[], others?: string[]): Promise<void>
     readiness(refs: string[]): Promise<StreamStatus[]>
     /** Readiness changes, in batches. Returns an unsubscribe function. */
     onStatus(cb: (batch: StreamStatus[]) => void): () => void
-    configure(c: { smart: boolean; limitMB: number }): Promise<void>
+    configure(c: { smart: boolean; limitMB: number; mode: 'efficiency' | 'balanced' | 'performance'; adaptive: boolean; paused: boolean }): Promise<void>
     cacheUsage(): Promise<CacheUsage>
     clearCache(): Promise<void>
     /** Development measurements (start times, hits, lookups). */
     stats(): Promise<PlaybackStats>
     /** Why this song last failed to play (null = it didn't). */
     why(ref: string): Promise<StreamProblem | null>
+    /** Development diagnostics of the preparation engine. */
+    diagnostics(): Promise<PrepDiagnostics>
+    /** Playback stalled waiting for audio (background preparation backs off). */
+    rebuffer(): Promise<void>
+    /** Checks songs again from scratch (forgets earlier results). */
+    recheck(refs: string[]): Promise<void>
+  }
+
+  lyrics: {
+    /** Lyrics for a song (LRCLIB). lyrics:null = none found; ok:false = couldn't ask right now. */
+    get(song: { title: string; artist?: string; album?: string; durationSec?: number }): Promise<LyricsAnswer>
   }
 
   spotify: {

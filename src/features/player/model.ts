@@ -4,6 +4,7 @@
 
 import type { LibraryItem } from '@shared/types/library'
 import { createStore, useStore } from '@/shared/lib/store'
+import { api } from '@/shared/api'
 import { analyse, liveStore } from './live'
 
 export interface PlayerState {
@@ -70,7 +71,18 @@ audio.addEventListener('playing', () => {
   if (askedAt && import.meta.env.DEV) console.log(`[playback] started in ${Math.round(performance.now() - askedAt)}ms`)
   askedAt = 0
 })
-audio.addEventListener('waiting', () => set({ loading: true }))
+// A streamed song stalling mid-play (not after a seek) tells background preparation to back off.
+let seekedAt = 0
+let lastStall = 0
+audio.addEventListener('seeking', () => (seekedAt = performance.now()))
+audio.addEventListener('waiting', () => {
+  set({ loading: true })
+  const now = performance.now()
+  if (playerStore.get().current?.id.includes(':') && audio.currentTime > 0.5 && now - seekedAt > 1500 && now - lastStall > 10_000) {
+    lastStall = now
+    void api.stream.rebuffer()
+  }
+})
 for (const ev of ['canplay', 'playing', 'error', 'emptied']) audio.addEventListener(ev, () => playerStore.get().loading && set({ loading: false }))
 audio.addEventListener('durationchange', () => set({ duration: isFinite(audio.duration) ? audio.duration : 0 }))
 audio.addEventListener('error', () => set({ error: true, playing: false }))
@@ -121,6 +133,9 @@ let onMusicStart: (() => void) | undefined
 export function setOnMusicStart(fn: (() => void) | undefined): void {
   onMusicStart = fn
 }
+
+/** Exact playback position (seconds), read every frame by the lyrics (the store updates ~4×/s). */
+export const playbackTime = (): number => audio.currentTime
 
 export const player = {
   play(track: LibraryItem, queue?: LibraryItem[], queueName = 'Music') {

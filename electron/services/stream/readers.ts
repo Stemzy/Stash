@@ -4,7 +4,9 @@ import type { SpotifyPlaylistSummary } from '../../../shared/types/accounts'
 import { validateMediaUrl } from '../../lib/validate'
 import { SpotifyHttpError, SpotifyNotConnected, isSpotifyConnected, spotifyGet } from '../spotify/auth'
 import { parseSearch, parseSpotifyEmbed, parseYtdlpPlaylist, smallestUsefulImage, spotifyApiTrack, type ParsedList } from './parsers'
-import { ToolMissingError, ytdlpJson } from './ytdlp'
+import { ToolMissingError, ytdlpEach, ytdlpJson } from './ytdlp'
+import { noteRateLimit, rateLimitedUntil, recordingIndex } from './engine'
+import { songKey } from './recording-index'
 
 // Reading a pasted playlist link into a list of songs, and finding Spotify
 // songs on YouTube. Every link is checked again here before anything is fetched.
@@ -143,12 +145,101 @@ export async function mySpotifyPlaylists(): Promise<SpotifyPlaylistSummary[]> {
 }
 
 // ---- finding songs on YouTube -------------------------------------------------------
-
-const matchCache = new Map<string, string[]>()
+//
+// Matches are kept in the shared recording index (across restarts and playlists):
+// by Spotify track ID, or by the exact title + main artist with a length within
+// 2 s. A song in two playlists, or the same recording on an album and a single,
+// is searched for once. Searches asked for at about the same time share one
+// yt-dlp process (up to five).
 
 type Match = { ref: string; artworkUrl: string; alts: string[] }
 const toMatch = (ids: string[]): Match | null =>
   ids.length ? { ref: `yt:${ids[0]}`, artworkUrl: `https://i.ytimg.com/vi/${ids[0]}/mqdefault.jpg`, alts: ids.slice(1, 3).map((id) => `yt:${id}`) } : null
+
+const inFlight = new Map<string, Promise<string[]>>()
+const SEARCH_GROUP = Math.max(1, Math.min(8, Number(process.env.STASH_MATCH_BATCH ?? 5) || 5))
+/** yt-dlp processes searching at once (each takes up to SEARCH_GROUP waiting searches when it starts). */
+const SEARCH_WORKERS = 3
+type Waiting = { target: string; resolve: (j: Record<string, unknown>) => void; reject: (e: unknown) => void }
+const waiting: Waiting[] = []
+let searching = 0
+let searchTimer: ReturnType<typeof setTimeout> | undefined
+
+function search(target: string): Promise<Record<string, unknown>> {
+  if (SEARCH_GROUP === 1) return ytdlpJson(['--flat-playlist'], target, 45_000)
+  return new Promise((resolve, reject) => {
+    waiting.push({ target, resolve, reject })
+    // A moment's wait lets searches asked for together share a worker.
+    if (!searchTimer) searchTimer = setTimeout(pumpSearches, 30)
+  })
+}
+
+/** Thrown while YouTube has asked us to slow down: the song is tried again after the pause. */
+export class RateLimited extends Error {
+  constructor(public retryAfterMs: number) {
+    super('rate limited')
+  }
+}
+const limitedLine = (l: string) => /429|too many requests|not a bot/i.test(l)
+
+function pumpSearches(): void {
+  searchTimer = undefined
+  const pause = rateLimitedUntil() - Date.now()
+  if (pause > 0) {
+    // Waiting searches go out after the pause, not during it.
+    searchTimer = setTimeout(pumpSearches, pause + 100)
+    return
+  }
+  while (searching < SEARCH_WORKERS && waiting.length) {
+    searching++
+    void searchGroup(waiting.splice(0, SEARCH_GROUP)).finally(() => {
+      searching--
+      pumpSearches()
+    })
+  }
+}
+
+async function searchGroup(group: Waiting[]): Promise<void> {
+  const single = (w: Waiting) =>
+    ytdlpJson(['--flat-playlist'], w.target, 45_000).then(w.resolve, (e: unknown) => {
+      if (e instanceof Error && limitedLine(e.message)) {
+        noteRateLimit()
+        w.reject(new RateLimited(rateLimitedUntil() - Date.now()))
+      } else w.reject(e)
+    })
+  if (group.length === 1) return single(group[0]!)
+  // The same search twice in one group: both get the answer.
+  const open = new Map<string, Waiting[]>()
+  for (const w of group) {
+    const q = w.target.replace(/^ytsearch\d*:/, '')
+    open.set(q, [...(open.get(q) ?? []), w])
+  }
+  let limited = false
+  try {
+    await ytdlpEach(['--flat-playlist'], group.map((w) => w.target), 45_000 * group.length, (j) => {
+      // A search's answer is named after the search itself.
+      const q = typeof j.id === 'string' ? j.id : typeof j.title === 'string' ? j.title : ''
+      const ws = open.get(q)
+      if (!ws) return
+      open.delete(q)
+      for (const w of ws) w.resolve(j)
+    }, (line) => {
+      if (limitedLine(line)) limited = true
+    })
+  } catch (e) {
+    for (const ws of open.values()) for (const w of ws) w.reject(e)
+    return
+  }
+  // Asked to slow down: everything unanswered waits for the pause (no more requests now).
+  if (limited) {
+    noteRateLimit()
+    const wait = rateLimitedUntil() - Date.now()
+    for (const ws of open.values()) for (const w of ws) w.reject(new RateLimited(wait))
+    return
+  }
+  // Anything else without an answer gets one more try on its own (that also gives the real error).
+  for (const ws of open.values()) for (const w of ws) void single(w)
+}
 
 /**
  * Finds one song on YouTube. Returns the best upload plus up to two good
@@ -164,16 +255,35 @@ export async function matchSong(want: unknown, excludeRaw: unknown = []): Promis
     artist: typeof w.artist === 'string' ? w.artist.slice(0, 200) : undefined,
     durationSec: typeof w.durationSec === 'number' && w.durationSec > 0 && w.durationSec < 86_400 ? w.durationSec : undefined
   }
+  const origin = typeof w.origin === 'string' && /^sp:[A-Za-z0-9]{22}$/.test(w.origin) ? w.origin : undefined
   if (!song.title.trim()) return null
-  const key = `${song.artist ?? ''}|${song.title}|${song.durationSec ?? ''}`
-  let ids = matchCache.get(key)
+  const ix = recordingIndex()
+  const key = songKey(song.title, song.artist)
+  let ids = ix.match(origin, key, song.durationSec)
+  // Every saved choice already failed for this song: search again for more.
+  if (ids && !ids.some((id) => !exclude.has(id))) ids = undefined
   if (!ids) {
-    const j = await ytdlpJson(['--flat-playlist'], `ytsearch6:${searchQuery(song)}`, 45_000)
-    // Empty slots mean the search page didn't load: a failure to retry, not "no such song".
-    if (Array.isArray(j.entries) && j.entries.length > 0 && j.entries.every((e) => e == null)) throw new Error('search failed')
-    ids = rankMatches(song, parseSearch(j)).map((x) => x.id)
-    matchCache.set(key, ids)
-    if (matchCache.size > 5000) matchCache.delete(matchCache.keys().next().value!)
+    // The same recording asked for twice at once (a song in a playlist twice, or on an album
+    // and a single) is searched for once.
+    const flight = `${key}|${song.durationSec ?? ''}`
+    let p = inFlight.get(flight)
+    if (!p) {
+      p = (async () => {
+        const j = await search(`ytsearch6:${searchQuery(song)}`)
+        // Empty slots mean the search page didn't load: a failure to retry, not "no such song".
+        if (Array.isArray(j.entries) && j.entries.length > 0 && j.entries.every((e) => e == null)) throw new Error('search failed')
+        return rankMatches(song, parseSearch(j)).map((x) => x.id)
+      })()
+      inFlight.set(flight, p)
+      void p.catch(() => undefined).finally(() => inFlight.delete(flight))
+    }
+    ids = await p
+    if (ids.length) ix.setMatch(origin, key, ids, song.durationSec)
   }
-  return toMatch(ids.filter((id) => !exclude.has(id)))
+  // Uploads already known not to play (age-restricted, removed…) are skipped for the next best.
+  const plays = (id: string) => {
+    const v = ix.verdict(`yt:${id}`)
+    return !v || v === 'ok'
+  }
+  return toMatch(ids.filter((id) => !exclude.has(id) && plays(id)))
 }
