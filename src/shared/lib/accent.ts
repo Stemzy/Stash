@@ -30,10 +30,12 @@ export const MIN_CONTRAST = 3.2
 /**
  * Picks the cover's most colourful dominant colour and tones it for the theme:
  * muted like the built-in accents, light on dark themes, deeper on light ones,
- * always readable against the background. Returns null for grey or near-grey
- * covers, so the theme keeps its own accent.
+ * always readable against the background. A neutral cover (white, grey, black;
+ * all its colours unsaturated) gets a neutral accent: white on dark themes,
+ * near-black on light ones. Returns null when there's nothing to go on.
  */
 export function accentFromPalette(colors: Hsl[], theme: AccentTheme): AccentVars | null {
+  if (colors.length && colors.every(([, s]) => s < 0.06)) return neutralAccent(theme)
   // Dominant colours come most-dominant first; a clearly colourful one wins over a bigger dull one.
   const pick = colors.find(([, s, l]) => s >= 0.28 && l > 0.08 && l < 0.94) ?? colors.find(([, s, l]) => s >= 0.16 && l > 0.08 && l < 0.94)
   if (!pick) return null
@@ -61,6 +63,22 @@ export function accentFromPalette(colors: Hsl[], theme: AccentTheme): AccentVars
     '--color-selected': `rgb(${r} ${g} ${b} / ${dark ? 0.11 : 0.13})`,
     '--focus-halo': `rgb(${r} ${g} ${b} / ${dark ? 0.13 : 0.2})`,
     '--selection': `rgb(${r} ${g} ${b} / ${dark ? 0.35 : 0.25})`
+  }
+}
+
+/** White (dark themes) or near-black (light themes) accent, for black-and-white covers. */
+export function neutralAccent(theme: AccentTheme): AccentVars {
+  const dark = theme.mode === 'dark'
+  const [r, g, b] = dark ? [236, 236, 236] : [38, 38, 38]
+  return {
+    '--color-accent': dark ? '#ececec' : '#262626',
+    '--color-accent-hover': dark ? '#ffffff' : '#3a3a3a',
+    '--color-accent-press': dark ? '#d2d2d2' : '#111111',
+    // Text and icons on the accent (the play button): dark on white, white on near-black.
+    '--color-on-accent': dark ? '#121212' : '#ffffff',
+    '--color-selected': `rgb(${r} ${g} ${b} / ${dark ? 0.1 : 0.12})`,
+    '--focus-halo': `rgb(${r} ${g} ${b} / ${dark ? 0.14 : 0.2})`,
+    '--selection': `rgb(${r} ${g} ${b} / ${dark ? 0.3 : 0.22})`
   }
 }
 

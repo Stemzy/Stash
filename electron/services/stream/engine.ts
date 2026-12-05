@@ -34,19 +34,18 @@ import { RecordingIndex } from './recording-index'
 // Then throughput: the number of background workers adapts (see adaptive.ts),
 // and never pushes past a site's limits.
 //
-// Where audio may be kept: providers whose terms restrict caching (YouTube,
-// SoundCloud) only get a session buffer, emptied when Stash closes. A provider
-// marked "persistent" would be kept across restarts in the Smart Playback Cache.
-// Both share one size limit (default 2 GB) and are evicted oldest-first, never
-// the song that's playing.
+// Where audio is kept: with "Keep songs on this PC" on (the default), songs are saved
+// in the playback cache in Stash's data folder and survive restarts, so a playlist
+// that was ready stays ready. Background preparation downloads each song of the
+// playlist you're using after looking it up. Off, audio is only buffered while Stash
+// is open. One size limit (default 2 GB); when it's full the songs used longest ago
+// go first, never the song playing or ones in the playlist you're using.
 
 export const streamSchemePrivileges = {
   scheme: STREAM_SCHEME,
   privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true, corsEnabled: true }
 }
 
-/** May a provider's audio be kept after Stash closes? (Their terms decide.) */
-const CACHE_POLICY: Record<string, 'session' | 'persistent'> = { yt: 'session', sc: 'session' }
 
 const SESSION_DIR = () => join(tmpdir(), TEMP_NAME, 'playback-buffer')
 const PERSIST_DIR = () => join(app.getPath('userData'), 'playback-cache')
@@ -61,13 +60,14 @@ const FIXED_WORKERS = Number(process.env.STASH_PREP_WORKERS ?? 0)
 
 // ---- settings (sent by the app) --------------------------------------------------
 
-const config = { smart: true, paused: false, limitBytes: 2 * 1024 ** 3 }
+const config = { smart: true, paused: false, keep: true, limitBytes: 2 * 1024 ** 3 }
 const adaptive = new Adaptive()
 if (FIXED_WORKERS > 0) adaptive.force(FIXED_WORKERS)
 const MODES: PrepMode[] = ['efficiency', 'balanced', 'performance']
 
-export function configure(c: { smart?: unknown; limitMB?: unknown; mode?: unknown; adaptive?: unknown; paused?: unknown }): void {
+export function configure(c: { smart?: unknown; limitMB?: unknown; mode?: unknown; adaptive?: unknown; paused?: unknown; keep?: unknown }): void {
   if (typeof c.smart === 'boolean') config.smart = c.smart
+  if (typeof c.keep === 'boolean') config.keep = c.keep
   if (typeof c.paused === 'boolean') config.paused = c.paused
   if (typeof c.limitMB === 'number' && c.limitMB >= 256 && c.limitMB <= 50_000) config.limitBytes = c.limitMB * 1024 ** 2
   if (!FIXED_WORKERS && typeof c.mode === 'string' && (MODES as string[]).includes(c.mode))
@@ -543,7 +543,7 @@ function retryLater(ref: string): void {
 
 // ---- buffers (session buffer / persistent cache) -------------------------------------------------
 
-const dirFor = (ref: string) => (CACHE_POLICY[site(ref)] === 'persistent' ? PERSIST_DIR() : SESSION_DIR())
+const dirFor = (_ref: string) => (config.keep ? PERSIST_DIR() : SESSION_DIR())
 
 /** Starts (or joins) filling a song's buffer. Resolves once the file exists, so playback can begin. */
 async function startBuffer(ref: string, priority: PrepPriority): Promise<Fill> {
@@ -688,21 +688,54 @@ async function bufferReady(ref: string, priority: PrepPriority): Promise<Fill> {
   throw new StreamError('network')
 }
 
+/** Songs in the playlist you're using: kept when the cache is full (others go first). */
+const protectedRefs = () => active.refs
+
 async function trim(): Promise<void> {
-  const all = [...buffers.values()].filter((b) => b.complete)
-  let total = all.reduce((a, b) => a + (b.size ?? 0), 0)
-  for (const b of all.sort((x, y) => x.lastUsed - y.lastUsed)) {
+  // Everything on disk: songs in use this session, and saved ones not asked for yet.
+  type Entry = { size: number; lastUsed: number; ref?: string; key: string; path: string }
+  const entries: Entry[] = [
+    ...[...buffers.values()].filter((b) => b.complete).map((b) => ({ size: b.size ?? 0, lastUsed: b.lastUsed, ref: b.ref, key: keyOf(b.ref), path: b.path })),
+    ...[...persistentFiles.entries()].map(([key, f]) => ({ size: f.size, lastUsed: f.mtime, key, path: f.path }))
+  ]
+  let total = entries.reduce((a, e) => a + e.size, 0)
+  const keep = protectedRefs()
+  // Longest unused first; songs of the playlist you're using only if nothing else is left.
+  entries.sort((x, y) => Number(!!x.ref && keep.has(x.ref)) - Number(!!y.ref && keep.has(y.ref)) || x.lastUsed - y.lastUsed)
+  for (const e of entries) {
     if (total <= config.limitBytes) break
-    if (b.ref === playing) continue // never the song that's playing
-    buffers.delete(b.ref)
-    total -= b.size ?? 0
-    await rm(b.path, { force: true }).catch(() => undefined)
+    if (e.ref === playing) continue // never the song that's playing
+    if (e.ref) buffers.delete(e.ref)
+    else persistentFiles.delete(e.key)
+    total -= e.size
+    await rm(e.path, { force: true }).catch(() => undefined)
+    if (e.ref) emit({ ref: e.ref, state: (lookups.get(e.ref)?.expires ?? 0) > Date.now() ? 'ready' : 'idle' })
   }
+}
+
+function cachedBytes(): number {
+  let n = 0
+  for (const b of buffers.values()) if (b.complete) n += b.size ?? 0
+  for (const f of persistentFiles.values()) n += f.size
+  return n
+}
+
+/** Room for another song without pushing out one from the playlist you're using? */
+function roomForMore(): boolean {
+  const keep = protectedRefs()
+  let used = 0
+  for (const b of buffers.values()) if (b.complete && keep.has(b.ref)) used += b.size ?? 0
+  return used + 8 * 1024 ** 2 < config.limitBytes
 }
 
 export function cacheUsage(): { bytes: number; songs: number; limitBytes: number; persistentSongs: number } {
   const done = [...buffers.values()].filter((b) => b.complete)
-  return { bytes: done.reduce((a, b) => a + (b.size ?? 0), 0), songs: done.length, limitBytes: config.limitBytes, persistentSongs: done.filter((b) => b.persistent).length }
+  return {
+    bytes: cachedBytes(),
+    songs: done.length + persistentFiles.size,
+    limitBytes: config.limitBytes,
+    persistentSongs: done.filter((b) => b.persistent).length + persistentFiles.size
+  }
 }
 
 export async function clearCache(): Promise<void> {
@@ -711,6 +744,10 @@ export async function clearCache(): Promise<void> {
     buffers.delete(b.ref)
     await rm(b.path, { force: true }).catch(() => undefined)
     emit({ ref: b.ref, state: lookups.get(b.ref) ? 'ready' : 'idle' })
+  }
+  for (const [key, f] of [...persistentFiles.entries()]) {
+    persistentFiles.delete(key)
+    await rm(f.path, { force: true }).catch(() => undefined)
   }
 }
 
@@ -733,13 +770,15 @@ async function restore(): Promise<void> {
       // Persistent entries are matched to songs when the app asks for them (by key), see below.
       const s = await stat(p)
       if (s.size < 16 * 1024) await rm(p, { force: true }) // too small to be real audio
-      else persistentFiles.set(f.split('.')[0]!, { path: p, size: s.size, ext: extname(f).slice(1) })
+      else persistentFiles.set(f.split('.')[0]!, { path: p, size: s.size, ext: extname(f).slice(1), mtime: s.mtimeMs })
     }
   } catch {
     /* no cache yet */
   }
+  void trim() // the limit may have been lowered since
 }
-const persistentFiles = new Map<string, { path: string; size: number; ext: string }>()
+/** Saved songs from earlier sessions (by key), picked up as the app asks for them. */
+const persistentFiles = new Map<string, { path: string; size: number; ext: string; mtime: number }>()
 
 /** On quit: stop workers, save the index, empty the session buffer (synchronous so it finishes before exit). */
 export function clearSessionBuffer(): void {
@@ -754,9 +793,10 @@ export function clearSessionBuffer(): void {
   }
 }
 
+/** A song saved in an earlier session: in use again (counts as cached). */
 function adoptPersistent(ref: string): Fill | undefined {
   const f = persistentFiles.get(keyOf(ref))
-  if (!f || CACHE_POLICY[site(ref)] !== 'persistent') return undefined
+  if (!f) return undefined
   const b: Fill = { ref, path: f.path, ext: f.ext, size: f.size, complete: true, persistent: true, lastUsed: Date.now(), done: Promise.resolve() }
   buffers.set(ref, b)
   persistentFiles.delete(keyOf(ref))
@@ -961,16 +1001,33 @@ export function streamProblem(ref: string): StreamProblem | null {
 export function prepare(refs: string[], priority: PrepPriority): void {
   for (const ref of refs.slice(0, 5000)) {
     if (!isStreamRef(ref)) continue
-    if (buffers.get(ref)?.complete) {
+    // Saved on this PC (this session or an earlier one): nothing to do.
+    if ((buffers.get(ref) ?? adoptPersistent(ref))?.complete) {
       emit({ ref, state: 'cached' })
       continue
     }
     if (priority <= 1) void startBuffer(ref, priority).catch(() => undefined)
-    else if ((lookups.get(ref)?.expires ?? 0) > Date.now()) continue // already looked up (the app knows)
+    else if ((lookups.get(ref)?.expires ?? 0) > Date.now()) keepSong(ref, priority) // looked up: save the audio too
     else if ((scheduler.priorityOf(`lookup:${ref}`) ?? 99) <= priority) continue // already on its way, as soon or sooner
-    else if (restored(ref)) emit({ ref, state: 'ready' })
-    else void lookup(ref, priority).catch(() => undefined)
+    else if (restored(ref)) {
+      emit({ ref, state: 'ready' })
+      keepSong(ref, priority)
+    } else
+      void lookup(ref, priority)
+        .then(() => keepSong(ref, priority))
+        .catch(() => undefined)
   }
+}
+
+/**
+ * "Keep songs on this PC": after a song of the playlist you're using is looked up,
+ * its audio is saved too (after everything else waiting, so the whole playlist gets
+ * looked up first). Not for other playlists (P6), and not past the cache size.
+ */
+function keepSong(ref: string, priority: PrepPriority): void {
+  if (!config.keep || priority < 2 || priority > 5 || !active.refs.has(ref)) return
+  if (buffers.has(ref) || scheduler.has(`buffer:${ref}`) || !roomForMore()) return
+  void startBuffer(ref, 5).catch(() => undefined)
 }
 
 /**
@@ -1006,7 +1063,7 @@ export function setActive(refs: string[], others: string[] = []): void {
 export function readiness(refs: string[]): StreamStatus[] {
   const ix = idx()
   return refs.filter(isStreamRef).map((ref) => {
-    const b = buffers.get(ref)
+    const b = buffers.get(ref) ?? adoptPersistent(ref)
     const p = problems.get(ref)
     if (b?.complete) return { ref, state: 'cached' }
     if (p) return { ref, state: isHopeless(p.problem) ? 'unavailable' : 'temporary', problem: p.problem }

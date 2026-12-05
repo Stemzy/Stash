@@ -17,6 +17,8 @@ export interface PlaybackSettings {
   lookahead: number
   /** Playback cache size limit, in MB. */
   cacheMB: number
+  /** Keep playlist songs on this PC (in the playback cache), so they're ready after a restart. */
+  keepSongs: boolean
   /** How hard background preparation works: 1–2, 2–4 or up to 6 workers. */
   mode: PrepMode
   /** Let the number of workers follow measured speed, rate limits, CPU and stalls. */
@@ -30,7 +32,7 @@ export interface PlaybackSettings {
 export type PrepMode = 'efficiency' | 'balanced' | 'performance'
 export const PREP_MODES: PrepMode[] = ['efficiency', 'balanced', 'performance']
 
-export const CACHE_SIZES = [512, 1024, 2048, 5120, 10240]
+export const CACHE_SIZES = [512, 1024, 2048, 5120, 10240, 20480]
 
 function cleanPlayback(v: unknown): PlaybackSettings {
   const o = (v && typeof v === 'object' ? v : {}) as Record<string, unknown>
@@ -41,6 +43,7 @@ function cleanPlayback(v: unknown): PlaybackSettings {
     onOpen: o.onOpen !== false,
     lookahead: n(o.lookahead, (x) => Number.isInteger(x) && x >= 1 && x <= 5, 2),
     cacheMB: n(o.cacheMB, (x) => CACHE_SIZES.includes(x), 2048),
+    keepSongs: o.keepSongs !== false,
     mode: PREP_MODES.includes(o.mode as PrepMode) ? (o.mode as PrepMode) : 'balanced',
     adaptive: o.adaptive !== false,
     whileBrowsing: o.whileBrowsing !== false,

@@ -72,7 +72,7 @@ export function startReadiness(): void {
   api.stream.onStatus(apply)
   const send = () => {
     const p = settingsStore.get().playback
-    void api.stream.configure({ smart: p.smart, limitMB: p.cacheMB, mode: p.mode, adaptive: p.adaptive, paused: p.paused })
+    void api.stream.configure({ smart: p.smart, limitMB: p.cacheMB, mode: p.mode, adaptive: p.adaptive, paused: p.paused, keep: p.keepSongs })
   }
   send()
   let last = JSON.stringify(settingsStore.get().playback)

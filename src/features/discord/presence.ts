@@ -1,4 +1,5 @@
 import { cleanArtist, cleanTitle } from '@shared/lyrics'
+import { discordAppId } from '@shared/discord'
 import { api } from '@/shared/api'
 import { settingsStore } from '@/entities/settings/model'
 import { playerStore } from '@/features/player/model'
@@ -12,7 +13,9 @@ let sentStart = 0
 let configured = ''
 
 function sync(): void {
-  const { discord } = settingsStore.get()
+  const { discord: d } = settingsStore.get()
+  // Stash's own Discord app unless you've set another: on as soon as Stash opens.
+  const discord = { enabled: d.enabled, clientId: discordAppId() }
   const cfg = `${discord.enabled}|${discord.clientId}`
   if (cfg !== configured) {
     configured = cfg

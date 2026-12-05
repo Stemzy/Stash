@@ -34,22 +34,24 @@ export function atmosphereColors(p: Palette | undefined, variant: AmbientVariant
   const src = p?.hsl.length ? p.hsl : [[230, 0.25, 0.45] as [number, number, number]]
   const pick = (i: number) => src[i % src.length]!
   const [h0, s0] = pick(0)
+  // A black-and-white cover lights the room white/grey: no minimum colour that would tint it.
+  const n = p?.neutral ? 0 : 1
   if (variant === 'light') {
     return {
       light: [0, 1, 2, 3].map((i) => {
         const [h, s] = pick(i)
-        return hslToRgb(h, clamp(s, 0.2, 0.5), 0.74 + (i % 2) * 0.05)
+        return hslToRgb(h, clamp(s, 0.2 * n, 0.5), 0.74 + (i % 2) * 0.05)
       }),
-      dark: hslToRgb(h0, clamp(s0, 0.1, 0.3), 0.93)
+      dark: hslToRgb(h0, clamp(s0, 0.1 * n, 0.3), 0.93)
     }
   }
   const rich = stage || variant === 'night'
   return {
     light: [0, 1, 2, 3].map((i) => {
       const [h, s, l] = pick(i)
-      return hslToRgb(h, clamp(s * (rich ? 1.0 : 0.8), 0.18, rich ? 0.6 : 0.45), clamp(l, rich ? 0.38 : 0.3, rich ? 0.52 : 0.42) + (i % 2 ? 0.03 : -0.02))
+      return hslToRgb(h, clamp(s * (rich ? 1.0 : 0.8), 0.18 * n, rich ? 0.6 : 0.45), clamp(l, rich ? 0.38 : 0.3, rich ? 0.52 : 0.42) + (i % 2 ? 0.03 : -0.02))
     }),
-    dark: hslToRgb(h0, clamp(s0, 0.15, 0.4), 0.018)
+    dark: hslToRgb(h0, clamp(s0, 0.15 * n, 0.4), 0.018)
   }
 }
 

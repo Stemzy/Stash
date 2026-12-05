@@ -507,8 +507,15 @@ export function SettingsModal() {
       },
       {
         section: 'playback',
+        title: 'Keep songs on this PC',
+        body: 'Saves the songs of the playlists you play, so they’re ready instantly every time you open Stash (no finding them again). Uses the playback cache below.',
+        keywords: 'keep save offline songs restart ready instant storage disk cache always available',
+        control: <Switch ariaLabel="Keep songs on this PC" checked={s.playback.keepSongs} onChange={(keepSongs) => setPlayback({ keepSongs })} />
+      },
+      {
+        section: 'playback',
         title: 'Playback cache size',
-        body: 'Prepared audio is kept here, separate from your downloads; the oldest is removed when it’s full. YouTube and SoundCloud don’t allow keeping their audio, so their songs are kept only while Stash is open.',
+        body: 'Saved songs are kept here, separate from your downloads. When it’s full, the songs you haven’t played for longest go first (never ones in the playlist you’re using). About 4 MB per song: 2 GB holds roughly 500.',
         keywords: 'cache storage limit size disk space buffer',
         control: (
           <Select
@@ -558,7 +565,7 @@ export function SettingsModal() {
       {
         section: 'accounts',
         title: 'Discord',
-        body: 'Shows “Listening to Stash” on your Discord profile while music plays: the song, artist, cover and a progress bar. Nothing shows while paused.',
+        body: 'Shows “Listening to Stash” on your Discord profile while music plays: the song, artist, cover and a progress bar. Nothing shows while paused. Needs the Discord app open on this PC.',
         keywords: 'discord rich presence status listening activity profile friends',
         stacked: true,
         control: <DiscordAccount />

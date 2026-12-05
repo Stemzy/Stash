@@ -169,7 +169,7 @@ export interface StashApi {
     readiness(refs: string[]): Promise<StreamStatus[]>
     /** Readiness changes, in batches. Returns an unsubscribe function. */
     onStatus(cb: (batch: StreamStatus[]) => void): () => void
-    configure(c: { smart: boolean; limitMB: number; mode: 'efficiency' | 'balanced' | 'performance'; adaptive: boolean; paused: boolean }): Promise<void>
+    configure(c: { smart: boolean; limitMB: number; mode: 'efficiency' | 'balanced' | 'performance'; adaptive: boolean; paused: boolean; keep: boolean }): Promise<void>
     cacheUsage(): Promise<CacheUsage>
     clearCache(): Promise<void>
     /** Development measurements (start times, hits, lookups). */

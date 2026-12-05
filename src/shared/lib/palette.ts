@@ -6,7 +6,27 @@ export interface Palette {
   /** The same dominant colours, untoned (h 0–360, s/l 0–1), for theme-specific treatments. */
   hsl: [number, number, number][]
   luminance: number // 0..1 average brightness of the thumbnail
+  /** Mostly white, grey or black (little real colour): the glow and accent stay neutral, not tinted. */
+  neutral?: boolean
 }
+
+/**
+ * Share of a picture's pixels that are clearly coloured (not white, grey or black).
+ * Pure, so it's tested on its own. `rgba` is canvas pixel data.
+ */
+export function colourfulShare(rgba: Uint8ClampedArray | number[]): number {
+  let coloured = 0
+  const n = rgba.length / 4
+  for (let i = 0; i < rgba.length; i += 4) {
+    const [, s, l] = rgbToHsl(rgba[i]!, rgba[i + 1]!, rgba[i + 2]!)
+    // Very dark or very light pixels read as black/white whatever their tint.
+    if (s >= 0.22 && l > 0.12 && l < 0.9) coloured++
+  }
+  return n ? coloured / n : 0
+}
+
+/** Below this share of coloured pixels a cover counts as neutral (black-and-white photos, white sleeves…). */
+export const NEUTRAL_BELOW = 0.1
 
 const cache = new Map<string, Promise<Palette>>()
 
@@ -75,10 +95,12 @@ export function prepareAmbientArt(src: string, variant: AmbientVariant = 'defaul
       const ctx = canvas.getContext('2d')
       if (!ctx) throw new Error('no canvas')
       const lum = palette.luminance
-      if (variant === 'light') ctx.filter = 'blur(18px) saturate(0.62) brightness(1.04)'
-      else if (variant === 'night') ctx.filter = `blur(18px) saturate(1) brightness(${lum > 0.6 ? 0.38 : lum > 0.45 ? 0.45 : 0.52})`
+      // Neutral covers stay neutral: no faint tint is blown up into the background.
+      const grey = palette.neutral ? ' saturate(0)' : ''
+      if (variant === 'light') ctx.filter = `blur(18px) saturate(0.62) brightness(1.04)${grey}`
+      else if (variant === 'night') ctx.filter = `blur(18px) saturate(1) brightness(${lum > 0.6 ? 0.38 : lum > 0.45 ? 0.45 : 0.52})${grey}`
       // Default: bright thumbnails are dimmed more so text on top stays readable.
-      else ctx.filter = `blur(16px) saturate(0.8) brightness(${lum > 0.6 ? 0.3 : lum > 0.45 ? 0.36 : 0.42})`
+      else ctx.filter = `blur(16px) saturate(0.8) brightness(${lum > 0.6 ? 0.3 : lum > 0.45 ? 0.36 : 0.42})${grey}`
       // Cover-fit, slightly oversized so the blurred edges fall off-canvas.
       const scale = Math.max(W / img.naturalWidth, H / img.naturalHeight) * 1.2
       const w = img.naturalWidth * scale
@@ -163,11 +185,15 @@ function analyze(img: HTMLImageElement): Palette {
     }
   }
 
+  // A mostly white/grey/black cover: a small coloured patch (a face, a logo) mustn't tint everything.
+  const neutral = colourfulShare(data) < NEUTRAL_BELOW
+  const hsl: [number, number, number][] = neutral ? picked.map(([h, , l]) => [h, 0, l]) : picked
   return {
-    hsl: picked,
+    hsl,
+    neutral,
     luminance: lumSum / (data.length / 4),
     // Clamp to the plan's range: 15–35% lightness, at most 45% saturation.
-    colors: picked.map(([h, s, l]) => `hsl(${Math.round(h)} ${Math.round(Math.min(s, 0.45) * 100)}% ${Math.round(clamp(l, 0.15, 0.35) * 100)}%)`)
+    colors: hsl.map(([h, s, l]) => `hsl(${Math.round(h)} ${Math.round(Math.min(s, 0.45) * 100)}% ${Math.round(clamp(l, 0.15, 0.35) * 100)}%)`)
   }
 }
 
