@@ -13,10 +13,11 @@ import { libraryHomeStore } from '@/features/player/library'
 import { openPlaylistStore } from '@/features/playlists/parts'
 
 /** 36px draggable title bar. Windows draws its own caption buttons on the right. */
-export function TitleBar() {
+export function TitleBar({ hidden = false }: { hidden?: boolean }) {
   return (
     <div className="drag relative z-20 flex h-9 shrink-0 items-center gap-3 pl-4 pr-[150px]">
-      <div className="flex items-center gap-2">
+      {/* Hidden on Now Playing: the player's own top bar takes this row. */}
+      <div className={cn('flex items-center gap-2 transition-opacity duration-300', hidden && 'opacity-0')}>
         <img src={stashIcon} alt="" width={16} height={16} className="size-4 shrink-0" draggable={false} />
         <span className="text-label font-semibold">Stash</span>
       </div>

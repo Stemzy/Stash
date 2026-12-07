@@ -35,6 +35,15 @@ p = lineProgress(plainLine, { t: 20, text: 'x' }, 10.1)
 assert.equal(p.word, 0)
 p = lineProgress(plainLine, { t: 20, text: 'x' }, 30)
 assert.deepEqual([p.word, p.frac], [1, 1])
+// …at a singing pace: a 30-letter line with a 10 s gap is filled within ~3 s, not spread over the gap.
+const sung = { t: 0, text: 'aaaaa bbbbb ccccc ddddd eeeee fffff' }
+p = lineProgress(sung, { t: 10, text: 'x' }, 3.1)
+assert.deepEqual([p.word, p.frac], [5, 1])
+p = lineProgress(sung, { t: 10, text: 'x' }, 1.5)
+assert.ok(p.word >= 2 && p.word <= 3)
+// A short gap still finishes just before the next line.
+p = lineProgress(sung, { t: 2, text: 'x' }, 1.85)
+assert.deepEqual([p.word, p.frac], [5, 1])
 
 // ---- names ----
 assert.equal(cleanTitle('Blue Hour (Official Music Video)'), 'Blue Hour')

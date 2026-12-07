@@ -340,3 +340,25 @@
 .lyric-break-on {
   animation: lyric-break 1.6s ease-in-out infinite;
 }
+
+/* Film grain (shared/ui/FilmGrain): jumps to a new spot ~10 times a second, like film. */
+@keyframes film-grain {
+  0% { transform: translate(0, 0); }
+  10% { transform: translate(-37px, 22px); }
+  20% { transform: translate(51px, -64px); }
+  30% { transform: translate(-82px, -18px); }
+  40% { transform: translate(14px, 77px); }
+  50% { transform: translate(-58px, 49px); }
+  60% { transform: translate(88px, 6px); }
+  70% { transform: translate(-9px, -91px); }
+  80% { transform: translate(66px, 83px); }
+  90% { transform: translate(-95px, -47px); }
+  100% { transform: translate(0, 0); }
+}
+.film-grain {
+  animation: film-grain 1s steps(1, end) infinite;
+  will-change: transform;
+}
+@media (prefers-reduced-motion: reduce) {
+  .film-grain { animation: none; }
+}

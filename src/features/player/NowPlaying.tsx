@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from 'react'
+import { FilmGrain } from '@/shared/ui/FilmGrain'
 import { AnimatePresence, motion } from 'motion/react'
 import {
   ChevronDown,
@@ -129,25 +130,27 @@ export function NowPlaying() {
           animate={{ opacity: 1, scale: 1 }}
           exit={{ opacity: 0, scale: 0.985 }}
           transition={t.panel}
-          className="absolute inset-0 z-30 flex flex-col"
+          className="absolute inset-x-0 bottom-0 -top-9 z-30 flex flex-col"
           role="dialog"
           aria-label="Now playing"
         >
-          {/* Top bar */}
-          <div className="flex h-12 shrink-0 items-center justify-end px-3">
-            <div className="flex items-center gap-1">
+          <FilmGrain />
+          {/* Top bar: takes the place of the app's title bar (drag the window by it); Windows' own
+              minimise / maximise / close buttons sit to its right. */}
+          <div className={cn('drag flex h-9 shrink-0 items-center justify-end pl-3', full ? 'pr-3' : 'pr-[146px]')}>
+            <div className="no-drag flex items-center gap-0.5">
               {hasLyrics && (
-                <RoundButton label={showLyrics ? 'Hide lyrics' : 'Show lyrics'} onClick={nowPlaying.toggleLyrics} active={showLyrics}>
+                <RoundButton small label={showLyrics ? 'Hide lyrics' : 'Show lyrics'} onClick={nowPlaying.toggleLyrics} active={showLyrics}>
                   <MicVocal size={16} strokeWidth={1.75} />
                 </RoundButton>
               )}
-              <RoundButton label={showList ? 'Hide list' : 'Show list'} onClick={nowPlaying.toggleList} active={showList}>
+              <RoundButton small label={showList ? 'Hide list' : 'Show list'} onClick={nowPlaying.toggleList} active={showList}>
                 <ListMusic size={16} strokeWidth={1.75} />
               </RoundButton>
-              <RoundButton label={full ? 'Exit full screen (F)' : 'Full screen (F)'} onClick={toggleFull}>
+              <RoundButton small label={full ? 'Exit full screen (F)' : 'Full screen (F)'} onClick={toggleFull}>
                 {full ? <Minimize size={15} strokeWidth={1.75} /> : <Maximize size={15} strokeWidth={1.75} />}
               </RoundButton>
-              <RoundButton label="Back to your music (Esc)" onClick={nowPlaying.back}>
+              <RoundButton small label="Back to your music (Esc)" onClick={nowPlaying.back}>
                 <ChevronDown size={18} strokeWidth={1.75} />
               </RoundButton>
             </div>

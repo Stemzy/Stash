@@ -40,8 +40,13 @@ export const LYRICS_MOTION = {
   seekSpring: { stiffness: 320, damping: 38, mass: 0.8, restDelta: 0.5, restSpeed: 4 },
   /** After you scroll the lyrics yourself, they stay put this long (ms). */
   holdMs: 4000,
-  /** Highlight a touch early: it reads as "on time". */
-  lead: 0.15
+  /**
+   * Seconds early. A new line takes ~0.4 s to glide up and light up, so it starts
+   * moving before the singer gets there and lands on the first word.
+   */
+  lead: 0.32,
+  /** The word fill only needs a small head start (nothing to animate first). */
+  wordLead: 0.08
 }
 
 /** Synced lyrics beside the player. Now Playing only opens this when `usableLines` finds some. */
@@ -157,8 +162,9 @@ function SyncedLyrics({ lines }: { lines: LyricLine[] }) {
     let words: HTMLElement[] = []
     let wordsFor = -2
     const tick = () => {
-      const t = playbackTime() + M.lead
-      const i = activeLine(lines, t)
+      const now = playbackTime()
+      const i = activeLine(lines, now + M.lead)
+      const t = now + M.wordLead
       if (i !== activeRef.current) {
         const jump = Math.abs(i - activeRef.current) > M.jumpLines
         activeRef.current = i
@@ -255,7 +261,9 @@ const Row = memo(function Row({
         onClick={() => onSeek(line.t)}
         title="Play from here"
         className={cn(
-          'block max-w-full text-left font-semibold tracking-[-0.005em] transition-colors duration-500 ease-out',
+          // Lights up fast (on the beat), dims slowly.
+          'block max-w-full text-left font-semibold tracking-[-0.005em] transition-colors ease-out',
+          state === 'now' ? 'duration-150' : 'duration-500',
           !line.text ? 'text-fg/40' : state === 'now' ? 'text-fg' : state === 'past' ? 'text-fg/30 hover:text-fg/55' : 'text-fg/45 hover:text-fg/65'
         )}
         aria-label={line.text ? undefined : 'Instrumental'}

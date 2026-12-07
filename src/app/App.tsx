@@ -79,8 +79,8 @@ export function App() {
           <BackgroundArt theme={look} />
         </motion.div>
       )}
-      <TitleBar />
-      <div className="relative flex min-h-0 flex-1 border-t border-line">
+      <TitleBar hidden={stage} />
+      <div className={cn('relative flex min-h-0 flex-1 border-t transition-colors duration-300', stage ? 'border-transparent' : 'border-line')}>
         <NowPlaying />
         <motion.div
           className="flex min-w-0 flex-1"

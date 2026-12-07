@@ -131,9 +131,11 @@ export function lineProgress(line: LyricLine, next: LyricLine | undefined, time:
     const end = i + 1 < ws.length ? ws[i + 1]!.t : Math.min(next?.t ?? start + 1.5, start + 1.5)
     return { word: i, frac: clamp01((time - start) / Math.max(0.05, end - start)), words }
   }
-  // Sung lines rarely take the whole gap to the next line: cap at ~0.33 s per character (≥ 1 s).
+  // No word timings: estimate a singing pace (~0.09 s per letter, ≥ 0.7 s) and finish
+  // a little before the next line, so the fill keeps up with the voice.
   const chars = words.reduce((a, w) => a + w.length, 0)
-  const end = Math.min(next?.t ?? line.t + 5, line.t + Math.max(1, chars * 0.33))
+  const gap = (next?.t ?? line.t + 6) - line.t
+  const end = line.t + Math.min(gap * 0.9, Math.max(0.7, chars * 0.09 + 0.3))
   const p = clamp01((time - line.t) / Math.max(0.2, end - line.t)) * chars
   let acc = 0
   for (let i = 0; i < words.length; i++) {
